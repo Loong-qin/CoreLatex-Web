@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.node binary
+*.png binary
+*.cls -text
