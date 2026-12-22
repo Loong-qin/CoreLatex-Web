@@ -2,6 +2,8 @@
 
 CoreLatex 网页版是一套可部署在课题组服务器上的 LaTeX 协作写作平台。合作者在浏览器里编辑同一份文稿，导师直接在原文上留批注，作者可以把修改任务交给内置的 AI 智能体 CoreAgent。
 
+个人在 Windows 上写作、离线编译和绘图，请见 [CoreLatex Desktop 桌面个人版](https://github.com/Loong-qin/CoreLatex-Desktop)。
+
 **联系作者**　[qinloong23@gmail.com](mailto:qinloong23@gmail.com)　·　[MIT 开源许可](./LICENSE)
 
 [核心思路](#核心思路) · [核心功能](#核心功能) · [开始写作](#开始写作) · [配置智能体](#配置智能体) · [部署服务器](#部署服务器) · [技术说明](#技术说明) · [常见问题](#常见问题) · [联系作者](#联系作者)
