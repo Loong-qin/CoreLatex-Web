@@ -5,6 +5,9 @@ import { detachProjectCollab, pendingProjectEdits, setPresenceListener, subscrib
 import { editorRuntime } from '../lib/editorRuntime.js';
 import { useProjectContext } from '../lib/projectContext.js';
 import { computeInlineDiff } from '../lib/diffDecorations.js';
+import { useAuthStore } from './auth.js';
+import { reviewDraftText } from '../lib/editableReview.js';
+import { loadReviewDrafts, saveReviewDrafts, matchesReviewDraft, reviewEdits, remainingReviewDraft } from '../lib/reviewDrafts.js';
 import { changesetFileApplied, groupPendingChangesetFiles } from '../lib/changesetUtils.js';
 
 const COMPILE_SETTINGS_TIMEOUT_MS = 30 * 1000;
@@ -91,6 +94,9 @@ const editorOptions = {
     editorFontSize: Number(localStorage.getItem('corelatex.editorFontSize')) || 13,
     // 变更集审阅态：非 null 时编辑区显示该文件的行内 diff（替代弹窗）
     reviewBusy: false,
+    reviewDrafts: new Map(),
+    reviewDraftOwner: null,
+    reviewDraftStorageError: false,
     diffReview: null, // { changesetIds, filePath, base, hunks, ... }
     compileSettingsSaving: false,
     compile: {
@@ -160,6 +166,8 @@ const editorOptions = {
       if (this.projectVersion !== version) return false;
       const { project, myRole } = response;
       this.projectId = project.publicId || String(project.id);
+      this.reviewDraftOwner = useAuthStore().user?.id;
+      if (this.reviewDraftOwner) this.reviewDrafts = loadReviewDrafts(`${this.reviewDraftOwner}:${this.projectId}`);
       this.project = project;
       this.myRole = myRole;
       this.readOnly = project.archived || project.deleted || myRole === 'viewer';
@@ -284,6 +292,37 @@ const editorOptions = {
       this.editorFontSize = v;
       localStorage.setItem('corelatex.editorFontSize', String(v));
     },
+    _setReviewDraft(path, draft) {
+      if (draft) this.reviewDrafts.set(path, draft);
+      else if (!this.reviewDrafts.delete(path)) return;
+      try {
+        if (this.reviewDraftOwner) saveReviewDrafts(`${this.reviewDraftOwner}:${this.projectId}`, this.reviewDrafts);
+        this.reviewDraftStorageError = false;
+      } catch {
+        if (!this.reviewDraftStorageError) useUiStore().error('审阅草稿暂存失败，关闭项目前请先保留修改或复制草稿。');
+        this.reviewDraftStorageError = true;
+      }
+    },
+    updateReviewDraft(dr, edits, index) {
+      if (this.diffReview !== dr || !dr.reviewProof || this.reviewDrafts.get(dr.filePath)?.stale) return;
+      this._setReviewDraft(dr.filePath, Object.keys(edits).length
+        ? { revision: dr.revision, reviewProof: dr.reviewProof, edits } : null);
+      if (index != null) {
+        dr.hunkIdx = index;
+        dr.keepPos = true;
+      }
+    },
+    _checkReviewDraft(path, snapshot) {
+      const draft = this.reviewDrafts.get(path);
+      if (!draft) return;
+      const stale = !snapshot || !matchesReviewDraft(draft, snapshot);
+      if (stale !== !!draft.stale) this._setReviewDraft(path, { ...draft, stale });
+    },
+    clearStaleReviewDraft(path) {
+      if (!this.reviewDrafts.get(path)?.stale || this.reviewBusy) return;
+      this._setReviewDraft(path, null);
+      if (this.diffReview?.filePath === path) this.diffReview.signal++;
+    },
     async openDiffReview(changesetIds, filePath, applied = true, auto = false) {
       if (this.reviewBusy) return false;
       const { projectId, projectVersion } = this;
@@ -292,6 +331,7 @@ const editorOptions = {
       const snapshot = await this._readDiffReview(filePath, isCurrent);
       if (!isCurrent() || !snapshot) return false;
       if (!snapshot.pending || snapshot.deleted) {
+        this._checkReviewDraft(filePath, null);
         if (this.diffReview?.filePath === filePath) this.closeDiffReview();
         this.loadPendingChangesets();
         return false;
@@ -310,6 +350,8 @@ const editorOptions = {
       if (typeof snapshot.current !== 'string' || snapshot.revision == null) throw new Error('审阅快照不完整，请重新加载');
       const base = snapshot.base ?? '';
       const hunks = snapshotHunks(base, snapshot.current);
+      this._checkReviewDraft(filePath, { ...snapshot, hunks });
+      this.viewMode = 'code';
       this.diffReview = {
         changesetIds, filePath, applied, base, current: snapshot.current, revision: snapshot.revision, reviewProof: snapshot.reviewProof,
         // -1 means no hunk has been selected; navigation starts at the first/last hunk.
@@ -318,21 +360,27 @@ const editorOptions = {
         resume: auto, noJump: auto,
       };
     },
-    _applyReviewSnapshot(dr, snapshot, nextHunkIdx = -1) {
+    _applyReviewSnapshot(dr, snapshot, nextHunkIdx = -1, decision = null) {
       if (this.diffReview !== dr) return false;
-      if (!snapshot.pending || snapshot.deleted) {
+      const pending = snapshot.pending && !snapshot.deleted;
+      if (pending && (typeof snapshot.current !== 'string' || snapshot.revision == null)) throw new Error('审阅快照不完整，请重新加载');
+      const base = snapshot.base ?? '';
+      const hunks = pending ? snapshotHunks(base, snapshot.current) : [];
+      const draft = this.reviewDrafts.get(dr.filePath);
+      if (draft && decision) {
+        this._setReviewDraft(dr.filePath, remainingReviewDraft(draft, dr, nextHunkIdx, decision, { ...snapshot, base, hunks }));
+      } else if (draft) this._checkReviewDraft(dr.filePath, pending ? { ...snapshot, hunks } : null);
+      if (!pending) {
         this.closeDiffReview();
         return true;
       }
-      if (typeof snapshot.current !== 'string' || snapshot.revision == null) throw new Error('审阅快照不完整，请重新加载');
-      const base = snapshot.base ?? '';
       const changed = dr.revision !== snapshot.revision || dr.current !== snapshot.current || dr.base !== base
         || dr.reviewProof !== snapshot.reviewProof;
       dr.base = base;
       dr.current = snapshot.current;
       dr.revision = snapshot.revision;
       dr.reviewProof = snapshot.reviewProof;
-      dr.hunks = snapshotHunks(dr.base, dr.current);
+      dr.hunks = hunks;
       if (nextHunkIdx >= 0 && dr.hunks.length) {
         // The next hunk takes the resolved hunk's position unless it was last.
         dr.hunkIdx = Math.min(nextHunkIdx, dr.hunks.length - 1);
@@ -465,6 +513,8 @@ const editorOptions = {
       const runtime = editorContexts.get(this)?.runtime || editorRuntime;
       const { view } = runtime;
       if (!dr || !view || this.activeFile !== dr.filePath || dr.busy || dr.refreshing || dr.waitingForRoom || this.reviewBusy || dr.hunkIdx < 0) return false;
+      const draft = this.reviewDrafts.get(dr.filePath);
+      if (this.readOnly || draft?.stale) return false;
       const token = this._beginReviewMutation();
       if (!token) return false;
       const { projectId, projectVersion } = this;
@@ -475,7 +525,8 @@ const editorOptions = {
         const saving = pendingReviewEdits(projectId, dr.filePath);
         if (saving) await saving;
         if (!isCurrent() || this.activeFile !== dr.filePath || runtime.view !== view) return false;
-        if (dr.stale || view.state.doc.toString() !== dr.current) {
+        const expected = draft ? reviewDraftText(dr.current, dr.hunks, draft.edits) : dr.current;
+        if (dr.stale || view.state.doc.toString() !== expected || (draft && !matchesReviewDraft(draft, dr))) {
           dr.hunkIdx = -1;
           await this.refreshDiffReview({ quiet: true });
           return false;
@@ -490,13 +541,17 @@ const editorOptions = {
         const snapshot = await api.post(`/api/projects/${projectId}/review/hunk`, {
           file: dr.filePath, action, revision: dr.revision, current: dr.current, ...observed,
           baseFrom: hunk.baseFrom, baseTo: hunk.baseTo, docFrom: hunk.docFrom, docTo: hunk.docTo,
+          ...(action === 'accept' && draft?.edits[hunkIdx] != null ? { editedText: draft.edits[hunkIdx] } : {}),
         });
         if (!isCurrent()) return false;
         this._invalidateReviewReads();
         const resolved = snapshot.resolved !== false;
         if (!resolved) dr.hunkIdx = -1;
-        this._applyReviewSnapshot(dr, snapshot, resolved ? hunkIdx : -1);
-        if (this.diffReview === dr && runtime.view === view) dr.waitingForRoom = view.state.doc.toString() !== dr.current;
+        this._applyReviewSnapshot(dr, snapshot, resolved ? hunkIdx : -1, resolved ? action : null);
+        if (this.diffReview === dr && runtime.view === view) {
+          // Signed reviews display a local draft. CodeEditor checks the actual Y.Text on the next draw.
+          dr.waitingForRoom = !dr.reviewProof && view.state.doc.toString() !== dr.current;
+        }
         if (Array.isArray(snapshot.changesets)) {
           this._applyPendingChangesets(snapshot.changesets);
           hasAuthoritativeList = true;
@@ -706,6 +761,10 @@ const editorOptions = {
     },
     _applyPendingChangesets(changesets) {
       this.pendingChangesets = changesets;
+      for (const path of this.reviewDrafts.keys()) {
+        if (!changesets.some(c => c.files?.some(f => f.filePath === path &&
+          (!f.status || f.status === 'pending') && changesetFileApplied(c, f)))) this._checkReviewDraft(path, null);
+      }
       const dr = this.diffReview;
       if (dr) {
         const matching = this.pendingChangesets.filter((c) =>
@@ -848,6 +907,7 @@ const editorOptions = {
     },
     async resolvePendingChangesets(action, { filePath = null, appliedOnly = false } = {}) {
       if (!['accept', 'revert'].includes(action)) throw new Error('未知审阅操作');
+      if (this.readOnly) return false;
       const token = this._beginReviewMutation();
       if (!token) return false;
       const { projectId, projectVersion } = this;
@@ -872,6 +932,15 @@ const editorOptions = {
         }
         const snapshots = await Promise.all([...appliedText].map(async path => {
           const snapshot = await this._readDiffReview(path, current);
+          if (!current()) return null;
+          const draft = this.reviewDrafts.get(path);
+          if (draft) {
+            const hunks = snapshot?.pending && !snapshot.deleted ? snapshotHunks(snapshot.base ?? '', snapshot.current) : [];
+            this._checkReviewDraft(path, snapshot && { ...snapshot, hunks });
+            if (this.reviewDrafts.get(path)?.stale) throw new Error(`${path} 已变化，请先处理旧版审阅草稿。`);
+            if (action === 'accept') return { filePath: path, revision: snapshot.revision, current: snapshot.current,
+              reviewProof: snapshot.reviewProof, edits: reviewEdits(hunks, draft.edits) };
+          }
           if (!snapshot?.pending) return null;
           if (snapshot.revision == null || typeof snapshot.current !== 'string') throw new Error('审阅快照不完整，请刷新后重试');
           return { filePath: path, revision: snapshot.revision, current: snapshot.current };
@@ -883,6 +952,9 @@ const editorOptions = {
           const result = await api.post(`/api/projects/${projectId}/review/resolve`, { action, files, reconcile: true });
           if (!current()) return false;
           progressed = (result.results || []).some(item => item.resolved);
+          for (const item of result.results || []) {
+            if (item.resolved) this._setReviewDraft(item.filePath, null);
+          }
           this._invalidateReviewReads();
           if (Array.isArray(result.changesets)) this.pendingChangesets = result.changesets;
           if (result.synchronized) {

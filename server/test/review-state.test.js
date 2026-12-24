@@ -102,6 +102,48 @@ test('unversioned baseline writes and forged hunk coordinates cannot change revi
   assert.deepEqual(snapshot(f), snap); assert.equal(f.read(), 'AI\n');
 });
 
+test('rewritten insertions advance the baseline and survive rejection of the remaining AI changes', () => {
+  const before = 'a\nb\nc\nold';
+  const f = fixture(before);
+  ai(f, before, 'a\n\nb\nextra\nc\nAI');
+  const accept = (editedText) => {
+    const snap = snapshot(f), hunk = state.reviewHunks(snap.base, snap.current)[0];
+    return changes.resolveReviewHunk(f.id, 'main.tex', {
+      ...snap, ...hunk, action: 'accept', editedText, docStart: 0, docEnd: 9999,
+    });
+  };
+  assert.equal(accept('filled\n').base, 'a\nfilled\nb\nc\nold');
+  assert.equal(f.read(), 'a\nfilled\nb\nextra\nc\nAI');
+  const remaining = accept('');
+  assert.equal(f.read(), 'a\nfilled\nb\nc\nAI');
+  assert.equal(remaining.base, 'a\nfilled\nb\nc\nold');
+  assert.equal(decide(f, remaining, 'revert').pending, false);
+  assert.equal(f.read(), remaining.base);
+});
+
+test('edited decisions require signed new-side lines, valid text and the original separator', () => {
+  const before = 'title\r\nold\r\ncontext\r\nremove\r\nlast';
+  const after = 'title\r\nAI\r\ncontext\r\nlast';
+  const f = fixture(before);
+  ai(f, before, after);
+  const initial = snapshot(f);
+  const [first, deletion] = state.reviewHunks(before, after);
+  const edit = (fields) => changes.resolveReviewHunk(f.id, 'main.tex', {
+    ...initial, ...first, action: 'accept', editedText: 'draft\r\n', ...fields,
+  });
+  for (const editedText of [null, [], 1, '\0\r\n', '\ud800\r\n', 'missing', 'wrong\n']) {
+    assert.throws(() => edit({ editedText }), { status: 400 });
+  }
+  for (const fields of [deletion, { action: 'revert' }, { docFrom: '2' }, { edits: [] }]) {
+    assert.throws(() => edit(fields), { status: 400 });
+  }
+  for (const fields of [{ reviewProof: undefined }, { reviewProof: 'wrong' }, { base: '' }, { baseTo: 3 }, { docTo: 3 }]) {
+    assert.throws(() => edit(fields), { status: 409 });
+  }
+  assert.deepEqual(snapshot(f), initial);
+  assert.equal(f.read(), after);
+});
+
 test('a failed hunk file transaction rolls back bytes, shadow, and revision', () => {
   const f = fixture('old\n'); ai(f, 'old\n', 'AI\n');
   const snap = snapshot(f); const originalRename = fs.renameSync;

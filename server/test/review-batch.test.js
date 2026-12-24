@@ -32,6 +32,12 @@ function entry(f, filePath = 'main.tex') {
   const snapshot = changes.getReviewSnapshot(f.id, filePath);
   return { filePath, revision: snapshot.revision, current: snapshot.current };
 }
+function editedEntry(f, filePath, replacements) {
+  const { revision, current, reviewProof, base } = changes.getReviewSnapshot(f.id, filePath);
+  const hunks = review.reviewHunks(base, current);
+  const edits = replacements.map(([index, editedText]) => ({ ...hunks[index], editedText }));
+  return { filePath, revision, current, reviewProof, edits };
+}
 function resolve(f, action, files = [entry(f)]) { return changes.resolveReviewFiles(f.id, { action, files }); }
 function decideFirstHunk(f, action) {
   const snapshot = changes.getReviewSnapshot(f.id, 'main.tex');
@@ -186,4 +192,83 @@ test('empty AI-created text files retain their existence when no text delta rema
   assert.equal(result.results[0].resolved, false);
   assert.equal(fs.existsSync(path.join(f.dir, 'empty.tex')), true);
   assert.equal(fs.statSync(path.join(f.dir, 'empty.tex')).size, 0);
+});
+
+test('edited file approvals use original coordinates even out of order and preserve an empty created file', async () => {
+  const before = 'a\none\nb\ntwo\nc\nthree\nd';
+  const after = 'A\none\nB\ntwo\nC\nthree\nD';
+  const f = await fixture({ 'main.tex': before, 'plain.tex': original });
+  apply(f, before, after);
+  apply(f, null, 'created\n', 'new.tex');
+  apply(f, original, edited, 'plain.tex');
+  const result = resolve(f, 'accept', [
+    editedEntry(f, 'main.tex', [[3, 'final'], [1, '\n'], [0, 'first\nextra\n']]),
+    editedEntry(f, 'new.tex', [[0, '']]), entry(f, 'plain.tex'),
+  ]);
+  assert.equal(f.read(), 'first\nextra\none\n\ntwo\nC\nthree\nfinal');
+  assert.equal(f.read('new.tex'), '');
+  assert.equal(f.read('plain.tex'), edited);
+  assert.deepEqual(result.changesets, []);
+  for (const row of result.results) {
+    assert.equal(row.current, f.read(row.filePath));
+    assert.equal(row.base, row.current);
+    assert.equal(row.resolved, true);
+  }
+});
+
+test('invalid or stale edits fail before any review decision, even with reconcile enabled', async () => {
+  const f = await fixture({ 'main.tex': original, 'second.tex': original });
+  const firstId = apply(f, original, edited);
+  const secondId = apply(f, original, edited, 'second.tex');
+  const first = editedEntry(f, 'main.tex', [[0, 'first\n']]);
+  const second = editedEntry(f, 'second.tex', [[1, 'second\n']]);
+  const [edit] = second.edits;
+  const batch = patch => changes.resolveReviewFiles(f.id, { action: 'accept', files: [first, { ...second, ...patch }], reconcile: true });
+  for (const edits of [null, {}, [edit, edit], [null], [{ ...edit, editedText: null }]]) {
+    assert.throws(() => batch({ edits }), { status: 400 });
+  }
+  assert.throws(() => resolve(f, 'revert', [first]), { status: 400 });
+  assert.throws(() => batch({ edits: [{ ...edit, baseTo: 99 }] }), { status: 409 });
+  assert.throws(() => batch({ reviewProof: first.reviewProof }), { status: 409 });
+  fs.writeFileSync(path.join(f.dir, 'second.tex'), 'manual\n' + edited);
+  assert.throws(() => batch({}), { status: 409 });
+  assert.throws(() => batch({ edits: undefined }), { status: 409 });
+  assert.equal(f.read(), edited);
+  assert.equal(f.read('second.tex'), 'manual\n' + edited);
+  for (const id of [firstId, secondId]) assert.equal(changes.getChangeset(id).status, 'pending');
+});
+
+test('a concurrent save during staging rolls back the entire edited batch without overwriting the saved text', async t => {
+  const f = await fixture({ 'main.tex': original, 'second.tex': original });
+  const first = apply(f, original, edited);
+  const second = apply(f, original, edited, 'second.tex');
+  const inputs = ['main.tex', 'second.tex'].map(file => editedEntry(f, file, [[0, 'rewritten\n']]));
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === path.join(f.dir, 'second.tex')) fs.writeFileSync(from, 'external edit');
+    return rename(from, to);
+  });
+  assert.throws(() => resolve(f, 'accept', inputs), { status: 409 });
+  assert.equal(f.read(), edited);
+  assert.equal(f.read('second.tex'), 'external edit');
+  for (const id of [first, second]) assert.equal(changes.getChangeset(id).status, 'pending');
+});
+
+test('edited approvals respect the project owner storage quota and permit shrinking the file', async () => {
+  const f = await fixture();
+  apply(f, original, edited);
+  const limited = db.prepare("INSERT INTO users(username,password_hash,storage_quota_bytes) VALUES('review-limited','unused',0)").run();
+  db.prepare('UPDATE projects SET owner_id=? WHERE id=?').run(limited.lastInsertRowid, f.id);
+  db.prepare("INSERT INTO project_members(project_id,user_id,role) VALUES(?,?,'editor')").run(f.id, owner.user.id);
+  const input = editedEntry(f, 'main.tex', [[0, 'expanded by an editor\n']]);
+  const { edits, revision, current, reviewProof } = input;
+  const denied = await api(server.baseUrl, 'POST', '/api/projects/' + f.publicId + '/review/hunk', {
+    token: owner.token, body: { file: 'main.tex', action: 'accept', revision, current, reviewProof, ...edits[0] },
+  });
+  assert.equal(denied.status, 403);
+  assert.match(denied.data.error, /存储空间/);
+  assert.throws(() => resolve(f, 'accept', [input]), { status: 403 });
+  assert.equal(f.read(), edited);
+  resolve(f, 'accept', [editedEntry(f, 'main.tex', [[0, '']])]);
+  assert.equal(f.read(), edited.replace('AI one\n', ''));
 });

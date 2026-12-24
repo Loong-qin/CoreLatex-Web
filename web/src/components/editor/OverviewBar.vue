@@ -7,6 +7,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useEditorStore } from '../../stores/editor.js';
 import { useEditorRuntime } from '../../lib/editorRuntime.js';
+import { getReviewHunks } from '../../lib/editableReview.js';
 import { buildReviewRanges } from '../../lib/reviewDecorations.js';
 
 const store = useEditorStore();
@@ -86,12 +87,14 @@ function refresh() {
   // 审阅修改块（含当前块高亮）
   const dr = store.diffReview;
   if (dr?.hunks?.length && dr.filePath === store.activeFile && !store.diffReviewSyncing) {
+    const displayed = getReviewHunks(view.state);
     dr.hunks.forEach((h, i) => {
+      const line = displayed[i]?.lineFrom ?? h.docFrom;
       list.push({
         key: `h${i}`,
         type: i === dr.hunkIdx ? 'hunk-cur' : 'hunk',
-        top: yPct(view, doc, h.docFrom),
-        title: `修改块 ${i + 1}/${dr.hunks.length} · 第 ${h.docFrom} 行`,
+        top: yPct(view, doc, line),
+        title: `修改块 ${i + 1}/${dr.hunks.length} · 第 ${line} 行`,
         i,
       });
     });

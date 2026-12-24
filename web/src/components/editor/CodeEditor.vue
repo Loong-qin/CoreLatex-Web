@@ -65,7 +65,7 @@
 import { ref, watch, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, Decoration } from '@codemirror/view';
 import { EditorState, Compartment, Transaction } from '@codemirror/state';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { defaultKeymap, history, historyField, historyKeymap } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { StreamLanguage, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { stex } from '@codemirror/legacy-modes/mode/stex';
@@ -83,6 +83,7 @@ import { useProjectContext } from '../../lib/projectContext.js';
 import { parseLatexOutline } from '../../lib/outline.js';
 import { reviewDecorationsExtension } from '../../lib/reviewDecorations.js';
 import { setDiffDeco, diffDecoField, reviewHunksFor, diagDecoField, setDiagDeco, buildDiagDeco, searchHlField, setSearchHl, buildSearchHlDeco } from '../../lib/diffDecorations.js';
+import { getReviewDrafts, getReviewEditIndex, getReviewHunks, reviewDraftText, reviewEditing, reviewField, setReviewSnapshot } from '../../lib/editableReview.js';
 
 const emit = defineEmits(['context-menu', 'save-compile', 'add-review']);
 const store = useEditorStore();
@@ -328,11 +329,142 @@ function readOnlyExtension(ro) {
 }
 
 // ---------- 变更集审阅（编辑区内联 diff） ----------
-// 在真实文档上叠加装饰：新增/改动行绿底，删除的旧内容以红底组件插在原位（Git 行内风格）。
-// 文档本身不变：协同保持绑定、不存在会被过滤器拒绝的替换事务；审阅期间整篇只读，
-// 退出时移除装饰即可，无需任何恢复动作。
-
 const diffConf = new Compartment();
+const historyConf = new Compartment();
+const commentsConf = new Compartment();
+
+function canEditReview(entry) {
+  const dr = store.diffReview;
+  return !!(entry.localReview && entry.hasGreenLines && dr?.applied && dr.reviewProof &&
+    dr.reviewProof === entry.reviewProof && dr.revision === entry.reviewRevision &&
+    dr.filePath === entry.path && entry.path === store.activeFile && entry.projectId === store.projectId &&
+    !entry.offline && !entry.roomDirty && !store.editingLocked && !store.diffReviewSyncing &&
+    !store.reviewBusy && !dr.busy && !store.reviewDrafts.get(entry.path)?.stale);
+}
+
+function updateReadOnly(entry) {
+  const ro = entry.diffing ? !canEditReview(entry) : store.editingLocked || entry.offline;
+  if (entry.view.state.readOnly !== ro) {
+    entry.view.dispatch({ effects: entry.readOnlyConf.reconfigure(readOnlyExtension(ro)) });
+  }
+}
+
+// A local review has no yCollab binding. Keep watching the live Y.Text so a
+// concurrent edit invalidates the signed snapshot without publishing the draft.
+function observeReviewRoom(entry, room) {
+  if (entry.reviewRoom === room) return;
+  entry.reviewRoom?.unobserve(entry.onReviewRoomChange);
+  entry.reviewRoom = room;
+  room?.observe(entry.onReviewRoomChange);
+}
+
+function reviewRoomChanged(entry) {
+  const dr = store.diffReview;
+  if (!entry.localReview || entry.destroyed || entry.offline || dr?.filePath !== entry.path) return;
+  // Our own accepted change can reach this socket before its HTTP response.
+  entry.roomDirty = store.reviewBusy || dr.busy;
+  if (entry.roomDirty) return;
+  entry.reviewSyncAttempts = 0;
+  if (dr.waitingForRoom || dr.stale || entry.reviewRevision !== dr.revision || entry.session.ytext.toString() === dr.current) {
+    dr.signal++;
+  } else {
+    store.invalidateDiffReview(entry.path);
+  }
+}
+
+function startLocalReview(entry) {
+  const { view, session } = entry;
+  entry.localReview = true;
+  entry.nextReviewHint = 0;
+  entry.beforeReview = {
+    doc: view.state.doc, history: view.state.field(historyField),
+    room: session.ytext, binding: !entry.offline && entry.collabConf.get(view.state),
+  };
+  // Detach first, in a transaction with no text changes. addToHistory:false
+  // would still be broadcast to collaborators by the normal sync plugin.
+  view.dispatch({ effects: [
+    entry.collabConf.reconfigure([]),
+    // Comment anchors are persisted to the server in ordinary editing mode.
+    commentsConf.reconfigure([]),
+    historyConf.reconfigure([]),
+    diffConf.reconfigure(reviewEditing({
+      canEdit: () => canEditReview(entry),
+      onBlocked() {
+        if (!canEditReview(entry) || Date.now() < entry.nextReviewHint) return;
+        entry.nextReviewHint = Date.now() + 2000;
+        ui.toast('审阅时只能编辑绿色的新增或替换内容。', 'warn', 2000);
+      },
+    })),
+  ] });
+  session.provider.awareness?.setLocalStateField?.('cursor', null);
+  entry.onReviewRoomChange = () => reviewRoomChanged(entry);
+  if (!entry.offline) observeReviewRoom(entry, session.ytext);
+}
+
+// Keep the cursor and unchanged context in place on a server refresh.
+function replaceReviewText(before, after) {
+  if (before === after) return [];
+  let from = 0, to = before.length, end = after.length;
+  while (from < to && from < end && before[from] === after[from]) from++;
+  while (to > from && end > from && before[to - 1] === after[end - 1]) { to--; end--; }
+  return { from, to, insert: after.slice(from, end) };
+}
+
+function drawLocalReview(entry, dr) {
+  const { view } = entry;
+  const roomText = entry.offline ? dr.current : entry.session.ytext.toString();
+  entry.reviewSource = dr.current;
+  dr.waitingForRoom = roomText !== dr.current;
+  const saved = store.reviewDrafts.get(entry.path);
+  const drafts = saved && !saved.stale && saved.reviewProof === dr.reviewProof && saved.revision === dr.revision
+    ? saved.edits : {};
+  const snapshot = store.diffReviewSyncing ? null : {
+    current: dr.current, hunks: reviewHunksFor(dr.base, dr.current), drafts,
+  };
+  const text = snapshot ? reviewDraftText(dr.current, snapshot.hunks, drafts) : roomText;
+  const before = view.state.doc.toString();
+  const proof = snapshot ? dr.reviewProof : null;
+  if (entry.reviewProof !== proof || before !== text || !!snapshot !== !!view.state.field(reviewField)) {
+    entry.applyingReviewSnapshot = true;
+    try {
+      view.dispatch({ effects: historyConf.reconfigure([]) });
+      view.dispatch({
+        changes: replaceReviewText(before, text),
+        effects: [setReviewSnapshot.of(snapshot), historyConf.reconfigure(history())],
+        annotations: Transaction.addToHistory.of(false),
+      });
+      entry.reviewProof = proof;
+    } finally { entry.applyingReviewSnapshot = false; }
+  }
+  const hunks = getReviewHunks(view.state);
+  entry.hasGreenLines = hunks.some(h => h.adds);
+  updateReadOnly(entry);
+  return hunks;
+}
+
+function finishLocalReview(entry) {
+  const { view, session, beforeReview } = entry;
+  observeReviewRoom(entry, null);
+  const source = entry.offline ? entry.reviewSource : session.ytext.toString();
+  const savedHistory = beforeReview.doc.toString() === source ? beforeReview.history : null;
+  // Reuse the existing sync and undo plugins unless a reconnect replaced Y.Text.
+  const binding = beforeReview.room === session.ytext && beforeReview.binding;
+  entry.localReview = entry.roomDirty = false;
+  entry.beforeReview = entry.reviewSource = entry.reviewProof = null;
+  // Restore the room while still unbound. The review and ordinary editor must
+  // never be able to undo one another's changes.
+  view.dispatch({
+    changes: replaceReviewText(view.state.doc.toString(), source),
+    effects: [setReviewSnapshot.of(null), diffConf.reconfigure([]), historyConf.reconfigure([])],
+    annotations: Transaction.addToHistory.of(false),
+  });
+  view.dispatch({ effects: [
+    historyConf.reconfigure(savedHistory ? [history(), historyField.init(() => savedHistory)] : history()),
+    commentsConf.reconfigure(reviewDecorationsExtension({ store, filePath: entry.path })),
+    entry.collabConf.reconfigure(entry.offline ? [] : binding || yCollab(session.ytext, session.provider.awareness)),
+    entry.readOnlyConf.reconfigure(readOnlyExtension(store.editingLocked || entry.offline)),
+  ] });
+}
 
 function reviewViewActive(entry) {
   return viewActive && (projectContext?.active.value ?? true) && !document.hidden &&
@@ -386,25 +518,14 @@ function queueReviewRefresh(entry) {
 function drawReviewSnapshot(entry, dr) {
   if (!entry.diffing || store.diffReview !== dr) return;
   entry.reviewRevision = dr.revision;
-  let text = entry.view.state.doc.toString();
-  if (text !== dr.current && entry.offline && !entry.session.provider.synced && !dr.stale && !dr.refreshing) {
-    // This view has no Yjs binding. Display the server snapshot without publishing it back.
-    entry.applyingReviewSnapshot = true;
-    try {
-      entry.view.dispatch({ changes: { from: 0, to: text.length, insert: dr.current }, annotations: Transaction.addToHistory.of(false) });
-    } finally { entry.applyingReviewSnapshot = false; }
-    text = entry.view.state.doc.toString();
-  }
-  dr.waitingForRoom = text !== dr.current;
+  if (dr.applied && dr.reviewProof && !entry.localReview) startLocalReview(entry);
+  const hunks = entry.localReview ? drawLocalReview(entry, dr) : drawReadOnlyReview(entry, dr);
   if (store.diffReviewSyncing) {
-    entry.view.dispatch({ effects: setDiffDeco.of(Decoration.none) });
     if (!dr.refreshing) queueReviewRefresh(entry);
     return;
   }
   cancelReviewRefresh(entry);
   entry.reviewSyncAttempts = 0;
-  const hunks = reviewHunksFor(dr.base, dr.current);
-  entry.view.dispatch({ effects: setDiffDeco.of(Decoration.set(hunks.flatMap((h) => h.ranges), true)) });
   if (dr.keepPos || dr.resume || dr.noJump) {
     dr.keepPos = true;
     dr.resume = false;
@@ -418,6 +539,27 @@ function drawReviewSnapshot(entry, dr) {
   }
 }
 
+// Legacy unsigned snapshots only support the original read-only review.
+function drawReadOnlyReview(entry, dr) {
+  let text = entry.view.state.doc.toString();
+  if (text !== dr.current && entry.offline && !entry.session.provider.synced && !dr.stale && !dr.refreshing) {
+    // This view has no Yjs binding. Display the server snapshot without publishing it back.
+    entry.applyingReviewSnapshot = true;
+    try {
+      entry.view.dispatch({ changes: { from: 0, to: text.length, insert: dr.current }, annotations: Transaction.addToHistory.of(false) });
+    } finally { entry.applyingReviewSnapshot = false; }
+    text = entry.view.state.doc.toString();
+  }
+  dr.waitingForRoom = text !== dr.current;
+  if (store.diffReviewSyncing) {
+    entry.view.dispatch({ effects: setDiffDeco.of(Decoration.none) });
+    return;
+  }
+  const hunks = reviewHunksFor(dr.base, dr.current);
+  entry.view.dispatch({ effects: setDiffDeco.of(Decoration.set(hunks.flatMap((h) => h.ranges), true)) });
+  return hunks;
+}
+
 function enterDiffReview(entry, dr) {
   if (store.diffReview !== dr || entry.destroyed) return;
   const resume = entry.diffing;
@@ -426,7 +568,9 @@ function enterDiffReview(entry, dr) {
   cancelReviewRefresh(entry);
   entry.reviewSyncAttempts = 0;
   entry.diffing = true;
-  entry.view.dispatch({ effects: [diffConf.reconfigure([diffDecoField]), entry.readOnlyConf.reconfigure(readOnlyExtension(true))] });
+  if (!entry.localReview && !(dr.applied && dr.reviewProof)) {
+    entry.view.dispatch({ effects: [diffConf.reconfigure([diffDecoField]), entry.readOnlyConf.reconfigure(readOnlyExtension(true))] });
+  }
   if (resume) dr.resume = true;
   drawReviewSnapshot(entry, dr);
   if (resume) requestAnimationFrame(() => { if (!entry.destroyed) entry.view.scrollDOM.scrollTop = scrollTop; });
@@ -438,10 +582,12 @@ watch(() => store.diffReview?.signal, () => {
   const entry = dr && views.get(dr.filePath);
   if (entry && entry.diffing) drawReviewSnapshot(entry, dr);
 });
-watch(() => store.reviewBusy, (busy) => {
-  if (busy || !store.diffReviewSyncing) return;
+watch([() => store.reviewBusy, () => store.diffReview?.busy], ([busy, resolving]) => {
   const entry = views.get(store.diffReview?.filePath);
-  if (entry?.diffing) queueReviewRefresh(entry);
+  if (!entry?.diffing) return;
+  if (!busy && !resolving && entry.roomDirty) reviewRoomChanged(entry);
+  updateReadOnly(entry);
+  if (!busy && !resolving && store.diffReviewSyncing) queueReviewRefresh(entry);
 });
 
 // 编译诊断（错误/警告）→ 当前文件对应行加标识：淡底 + 波浪下划线。
@@ -469,17 +615,18 @@ function applySearchHl() {
 }
 watch(() => [store.searchMatches, store.activeFile], () => applySearchHl());
 
-// 退出审阅：移除装饰、恢复可编辑（真实文档从未被改动，无需恢复内容或位置）
 function exitDiffReview(entry) {
   if (!entry.diffing) return;
   entry.diffing = false;
+  entry.review = null;
+  cancelReviewRefresh(entry);
+  if (entry.localReview) return finishLocalReview(entry);
   entry.view.dispatch({
     effects: [
       diffConf.reconfigure([]),
       entry.readOnlyConf.reconfigure(readOnlyExtension(store.editingLocked || entry.offline)),
     ],
   });
-  cancelReviewRefresh(entry);
   // Rebind to the authoritative room; never replay an old offline review snapshot into Yjs.
   if (entry.offline) entry.onSync(entry.session.provider.synced);
 }
@@ -541,7 +688,8 @@ async function enterReviewFor(dr) {
   for (const e of views.values()) {
     if (e !== entry && e.diffing) exitDiffReview(e);
   }
-  if (store.diffReview !== dr) return;
+  if (store.diffReview !== dr || (entry.diffing && entry.review === dr)) return;
+  entry.review = dr;
   enterDiffReview(entry, dr);
 }
 
@@ -582,7 +730,7 @@ function createView(path, fallbackText) {
       EditorState.lineSeparator.of('\n'),
       lineNumbers(),
       highlightActiveLineGutter(),
-      history(),
+      historyConf.of(history()),
       drawSelection(),
       highlightActiveLine(),
       highlightSelectionMatches(),
@@ -599,9 +747,21 @@ function createView(path, fallbackText) {
       diffConf.of([]),
       diagDecoField,
       searchHlField,
-      reviewDecorationsExtension({ store, filePath: path }),
+      commentsConf.of(reviewDecorationsExtension({ store, filePath: path })),
       EditorView.updateListener.of((u) => {
-        if (u.docChanged && entry.diffing && !entry.applyingReviewSnapshot) {
+        if (entry.localReview && !entry.applyingReviewSnapshot) {
+          const dr = store.diffReview;
+          if (dr?.filePath === entry.path && dr.reviewProof === entry.reviewProof) {
+            if (u.docChanged) {
+              store.updateReviewDraft(dr, getReviewDrafts(u.state), getReviewEditIndex(u));
+            } else if (u.selectionSet && canEditReview(entry)) {
+              const { from, to } = u.state.selection.main;
+              const index = getReviewHunks(u.state).findIndex(h => h.adds && h.from <= from &&
+                to <= h.to + (h.ending === '\r\n' ? 1 : 0));
+              if (index >= 0) { dr.hunkIdx = index; dr.keepPos = true; }
+            }
+          }
+        } else if (u.docChanged && entry.diffing && !entry.applyingReviewSnapshot) {
           const dr = store.diffReview;
           if (dr?.filePath === entry.path) {
             entry.reviewSyncAttempts = 0;
@@ -665,6 +825,17 @@ function createView(path, fallbackText) {
   entry.onSync = (synced) => {
     if (entry.destroyed || !synced || !entry.offline) return;
     ++entry.snapshotRequest;
+    if (entry.localReview) {
+      entry.offline = false;
+      observeReviewRoom(entry, session.ytext);
+      reviewRoomChanged(entry);
+      if (entry.path === store.activeFile) {
+        loadState.value = 'ready';
+        connectionError.value = '';
+        refreshRecovery(entry);
+      }
+      return;
+    }
     const source = session.ytext.toString();
     // 先临时放开只读：readOnly facet 会过滤掉换内容的事务，
     // 导致服务端重载后的内容替换静默失败（编辑器与 ytext 漂移）
@@ -705,6 +876,7 @@ function createView(path, fallbackText) {
     if (entry.destroyed) return;
     ++entry.snapshotRequest;
     entry.offline = true;
+    observeReviewRoom(entry, null);
     session.provider.on('sync', entry.onSync);
     session.provider.on('status', entry.onStatus);
     try { session.provider.awareness.on('update', entry.onAwareness); } catch {}
@@ -719,6 +891,7 @@ function createView(path, fallbackText) {
     if (status === 'disconnected') {
       ++entry.snapshotRequest;
       entry.offline = true;
+      observeReviewRoom(entry, null);
       entry.view.dispatch({ effects: [collabConf.reconfigure([]), readOnlyConf.reconfigure(readOnlyExtension(true))] });
       if (entry.diffing && store.diffReview?.filePath === entry.path) store.diffReview.signal++;
     }
@@ -789,6 +962,7 @@ function normalizeColor(c) {
 
 function destroyEntry(entry) {
   entry.destroyed = true;
+  observeReviewRoom(entry, null);
   ++entry.snapshotRequest;
   entry.session.recoveryCbs?.delete(entry.onRecovery);
   entry.session.provider.off('sync', entry.onSync);
@@ -923,18 +1097,20 @@ watch(() => [...store.openFiles], (files) => {
   }
 });
 
-// 只读状态切换（项目只读或审阅模式）→ 重配置所有已开视图；diff 审阅中的视图保持只读
-watch(() => store.editingLocked, (ro) => {
-  for (const entry of views.values()) {
-    entry.view.dispatch({ effects: entry.readOnlyConf.reconfigure(readOnlyExtension(ro || entry.offline || entry.diffing)) });
-  }
+// Project and comment-mode locks also apply to editable review drafts.
+watch([() => store.editingLocked, () => store.activeFile, () => store.diffReviewSyncing,
+  () => store.reviewDrafts.get(store.diffReview?.filePath)?.stale], () => {
+  for (const entry of views.values()) updateReadOnly(entry);
 });
 
 function saveBeforeUnload() { store.saveViewState(); }
 onActivated(resumeViewport);
 onDeactivated(suspendViewport);
 onMounted(() => {
-  showActive(store.activeFile);
+  showActive(store.activeFile).then(() => {
+    // A review opened from Visual can predate this component's watcher.
+    if (store.diffReview) enterReviewFor(store.diffReview);
+  });
   if (typeof ResizeObserver !== 'undefined') {
     viewportObserver = new ResizeObserver(() => restoreViewport(views.get(store.activeFile)));
     viewportObserver.observe(hostEl.value);
@@ -948,6 +1124,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  viewActive = false;
   window.removeEventListener('beforeunload', saveBeforeUnload);
   document.removeEventListener('visibilitychange', updateReviewRefreshVisibility);
   window.removeEventListener('online', updateReviewRefreshVisibility);

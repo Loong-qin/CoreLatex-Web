@@ -23,6 +23,7 @@ export async function startTestServer() {
     server,
     async close() {
       await new Promise((r) => server.close(r));
+      resetDb(); // Release the SQLite files before removing the test directory on Windows.
       fs.rmSync(dataDir, { recursive: true, force: true });
     },
   };

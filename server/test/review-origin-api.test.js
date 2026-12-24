@@ -154,6 +154,52 @@ test('an old review decision cannot overwrite a collaborator edit or silently ap
   assert.equal((await snapshot(f)).current, newer);
 });
 
+test('edited hunk and file approvals synchronize both Yjs clients and never remap a stale draft', async t => {
+  const before = 'title\r\nfirst\r\nmiddle\r\nlast';
+  const after = 'title\r\nAI one\r\nmiddle\r\nAI two';
+  const f = fixture(before);
+  const left = await connect(t, f), right = await connect(t, f);
+  const synchronized = (expected) => waitFor(() => [left, right].every(doc => doc.getText('content').toString() === expected));
+  const post = (route, body) => api(srv.baseUrl, 'POST', '/api/projects/' + f.publicId + '/review/' + route, { token, body });
+  const id = ai(f, before, after);
+  await synchronized(after);
+  const stale = await snapshot(f);
+  const editedText = '改写 🌱\r\n第二行\r\n';
+  const acceptFirst = state => post('hunk', {
+    file, action: 'accept', ...state, ...hunks(state.base, state.current)[0], editedText,
+  });
+  const note = '% colleague\r\n';
+  right.getText('content').insert(0, note);
+  await synchronized(note + after);
+  assert.equal((await acceptFirst(stale)).status, 409);
+  assert.equal(f.read(), note + after);
+
+  const partial = await acceptFirst(await snapshot(f));
+  assert.equal(partial.status, 200);
+  assert.equal(partial.data.pending, true);
+  assert.equal(partial.data.base, note + before.replace('first\r\n', editedText));
+  const expected = note + after.replace('AI one\r\n', editedText);
+  assert.equal(partial.data.current, expected);
+  await synchronized(expected);
+  assert.equal(f.read(), expected);
+  const { base, current, revision, reviewProof } = partial.data;
+  const edits = [{ ...hunks(base, current)[0], editedText: 'final' }];
+  const result = await post('resolve', { action: 'accept', reconcile: true, files: [
+    { filePath: file, revision, current, reviewProof, edits },
+  ] });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data.changesets, []);
+  const final = expected.replace('AI two', 'final');
+  await synchronized(final);
+  assert.equal((await snapshot(f)).pending, false);
+  assert.equal(f.read(), final);
+  assert.equal(changes.getChangeset(id).status, 'accepted');
+  // A subsequent client edit must build on the accepted content.
+  left.getText('content').insert(final.length, '!');
+  await synchronized(final + '!');
+  assert.equal((await snapshot(f)).current, final + '!');
+});
+
 test('legacy polluted review records are repaired without modifying document bytes', async () => {
   const f = fixture();
   const first = original.replace('caption one.', 'caption one AI.');

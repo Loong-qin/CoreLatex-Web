@@ -200,6 +200,7 @@ describe('binary file review', () => {
 describe('whole review actions', () => {
   it('opens without a selected hunk and reports the remaining count while synchronizing', async () => {
     const { el, store } = await mount([cs(1, true, [file('a.tex', true)])]);
+    store.activeFile = 'a.tex';
     store.diffReview = { filePath: 'a.tex', applied: true, hunkIdx: -1,
       hunks: Array.from({ length: 5 }, (_, from) => ({ from, adds: 1, dels: 1 })) };
     await flush();
@@ -218,6 +219,10 @@ describe('whole review actions', () => {
     expect(el.querySelector('.rev-pos').textContent).toBe('1/5');
     expect(button(el, '保留此修改').disabled).toBe(false);
     expect(button(el, '撤销此修改').disabled).toBe(false);
+    store.activeFile = 'other.tex';
+    await flush();
+    expect(button(el, '保留此修改').disabled).toBe(true);
+    expect(button(el, '撤销此修改').disabled).toBe(true);
   });
 
   it('can keep the next change immediately after undoing the middle of five', async () => {

@@ -18,6 +18,27 @@ const operationBusy = computed(() => busy.value || !!store.reviewBusy || !!store
 
 // 按文件聚合所有未确认变更集的修改（同文件多轮修改合并为一个审阅条目）
 const fileGroups = computed(() => groupPendingChangesetFiles(store.pendingChangesets));
+const staleDrafts = computed(() => [...store.reviewDrafts].filter(([, draft]) => draft.stale));
+const draftCount = path => Object.keys(store.reviewDrafts.get(path)?.edits || {}).length;
+const hasDraftConflict = computed(() => fileGroups.value.some(g => store.reviewDrafts.get(g.filePath)?.stale));
+const editableReview = computed(() => {
+  const dr = store.diffReview;
+  return dr?.applied && dr.reviewProof && dr.filePath === store.activeFile && dr.hunks.some(h => h.adds)
+    && !store.editingLocked && !store.diffReviewSyncing && !store.reviewDrafts.get(dr.filePath)?.stale;
+});
+
+function downloadDraft(path, draft) {
+  const text = Object.entries(draft.edits).map(([i, value]) => `第 ${Number(i) + 1} 处修改\n${value}`).join('\n\n');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  link.download = `${path.split('/').pop()}-审阅草稿.txt`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+async function clearDraft(path, draft) {
+  if (await ui.confirm('清除后无法找回这份手改内容。需要保留时请先下载草稿。', '清除旧版草稿', { confirmText: '清除' })
+    && store.reviewDrafts.get(path) === draft) store.clearStaleReviewDraft(path);
+}
 
 async function run(fn, msg, onConflict) {
   if (operationBusy.value) return false;
@@ -56,7 +77,8 @@ const keepAll = () => run(async () => {
   store.closeDiffReview();
 }, '已保留全部待审修改');
 const discardAll = () => run(async () => {
-  const ok = await ui.confirm('将撤销全部待审的 AI 修改，相关文件恢复到修改前内容。确定继续？', '撤销全部修改', { confirmText: '全部撤销', type: 'warning' });
+  const warning = fileGroups.value.some(g => draftCount(g.filePath)) ? '这些修改中的手改草稿也会一并撤销。' : '';
+  const ok = await ui.confirm(`将撤销全部待审的 AI 修改，相关文件恢复到修改前内容。${warning}确定继续？`, '撤销全部修改', { confirmText: '全部撤销', type: 'warning' });
   if (!ok) return false;
   if (await store.resolvePendingChangesets('revert') === false) return false;
   // 撤销后审阅与指向已删除文件的标签都不再有意义（如 AI 新建的文件被撤销删除）；
@@ -91,7 +113,8 @@ const resolveBinary = (g, accept) => run(() => store.resolvePendingChangesets(ac
   filePath: g.filePath, appliedOnly: true,
 }), accept ? '已保留文件' : '已撤销文件修改', () => ui.error('文件已变化，未能完成此操作。'));
 
-const reviewLocked = computed(() => store.diffReviewSyncing || (store.diffReview?.hunkIdx ?? -1) < 0);
+const reviewLocked = computed(() => store.readOnly || store.diffReviewSyncing || (store.diffReview?.hunkIdx ?? -1) < 0
+  || store.diffReview?.filePath !== store.activeFile || store.reviewDrafts.get(store.diffReview?.filePath)?.stale);
 
 const reviewingFile = (g) => g.appliedIds.length > 0 && store.diffReview?.filePath === g.filePath;
 
@@ -230,23 +253,33 @@ watch(() => store.proposalReviewRequest, async (req) => {
 </script>
 
 <template>
+  <div v-for="[path, draft] in staleDrafts" :key="path" class="draft-alert" role="alert">
+    <span>{{ path }} 的审阅版本已变化。旧草稿未写入，请下载核对后清除。</span>
+    <el-button size="small" @click="downloadDraft(path, draft)">下载草稿</el-button>
+    <el-button size="small" :disabled="operationBusy" @click="clearDraft(path, draft)">清除旧草稿</el-button>
+  </div>
   <div v-if="fileGroups.length" class="changeset-bar">
     <div class="cs-head">
       <button class="cs-toggle" type="button" :aria-expanded="!collapsed" aria-controls="cs-list" :title="collapsed ? '展开文件列表' : '折叠文件列表'" @click="collapsed = !collapsed">
         <svg class="cs-chevron" :class="{ collapsed }" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <span class="cs-title">合并更改</span>
-      <span class="muted cs-mode">{{ fileGroups.some((g) => !g.applied) ? '含待应用提案' : '已应用，待审阅' }}</span>
+      <span v-if="editableReview" class="muted cs-mode" title="红色原文和未改动的行只读。手改草稿保留后才写入正文并参与编译。">仅绿色区域可编辑</span>
+      <span v-else class="muted cs-mode">{{ fileGroups.some((g) => !g.applied) ? '含待应用提案' : '已应用，待审阅' }}</span>
       <span class="cs-summary muted">{{ fileGroups.length }} 个文件<template v-if="totals.adds || totals.dels"> · <span class="adds mono">+{{ totals.adds }}</span> <span class="dels mono">-{{ totals.dels }}</span></template></span>
       <span class="cs-actions">
-        <el-button text type="danger" size="small" :disabled="operationBusy" @click="discardAll">全部撤销</el-button>
-        <el-button type="primary" size="small" :disabled="operationBusy" @click="keepAll">全部保留</el-button>
+        <el-button v-if="store.diffReview" text size="small" :disabled="operationBusy" title="暂存手改草稿，返回正文编辑。修改正文后需重新核对草稿。" @click="store.closeDiffReview()">退出审阅</el-button>
+        <el-button text type="danger" size="small" :disabled="store.readOnly || operationBusy || hasDraftConflict" @click="discardAll">全部撤销</el-button>
+        <el-button type="primary" size="small" :disabled="store.readOnly || operationBusy || hasDraftConflict" @click="keepAll">全部保留</el-button>
       </span>
     </div>
     <div v-show="!collapsed" id="cs-list" class="cs-list">
     <div v-for="g in fileGroups" :key="g.filePath" class="cs-file" :class="{ reviewing: reviewingFile(g) }">
       <span class="file-icon">{}</span>
       <span class="file-path mono" :title="g.filePath">{{ g.filePath }}</span>
+      <span v-if="draftCount(g.filePath) && !store.reviewDrafts.get(g.filePath).stale" class="draft-note">
+        手改 {{ draftCount(g.filePath) }} 处 · {{ store.reviewDraftStorageError ? '仅存于内存' : '保留后写入' }}
+      </span>
       <el-tag size="small" type="warning" effect="plain" class="badge">{{ g.applied ? '已应用' : g.appliedIds.length ? '部分待应用' : '待应用' }}</el-tag>
       <span v-if="g.binary" class="muted">二进制文件 · {{ fmtBytes(g.beforeBytes ?? 0) }} → {{ fmtBytes(g.afterBytes ?? 0) }}</span>
       <template v-else><span class="adds mono">+{{ displayCounts(g).adds }}</span><span class="dels mono">-{{ displayCounts(g).dels }}</span></template>
@@ -269,7 +302,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
         size="small"
         type="primary"
         plain
-        title="保留当前查看的这处修改（基线对齐到当前内容）"
+        title="保留当前修改，包括这处手改的内容"
         :disabled="operationBusy || reviewLocked"
         @click="store.saveCurrentHunk()"
       >保留此修改</el-button>
@@ -278,7 +311,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
         size="small"
         type="warning"
         plain
-        title="把当前查看的这处修改撤销回基线内容"
+        title="撤销这处 AI 修改和手改草稿，恢复原文"
         :disabled="operationBusy || reviewLocked"
         @click="store.revertCurrentHunk()"
       >撤销此修改</el-button>
@@ -313,12 +346,15 @@ watch(() => store.proposalReviewRequest, async (req) => {
 </template>
 
 <style scoped>
+.draft-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 12px; background: var(--bg2); font-size: 12px; overflow-wrap: anywhere; }
+.draft-note { color: var(--accent); }
 .changeset-bar {
   background: var(--bg2);
   border-bottom: 1px solid var(--border);
   flex: none;
 }
 .cs-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;

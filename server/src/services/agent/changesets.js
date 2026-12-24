@@ -5,11 +5,12 @@ import { diffLines, createTwoFilesPatch } from 'diff';
 import { getDb } from '../../db.js';
 import { projectDir } from '../../config.js';
 import { touchProject } from '../../access.js';
+import { assertStorageQuota } from '../../quotas.js';
 import { flushProjectRooms, reloadProjectRooms, replaceProjectRoomContent } from '../../collab.js';
 import { safeJoin, HttpError, isUtf8Text } from '../../util.js';
 import { mergeProposalText } from '../textEdits.js';
 import {
-  assertReviewSnapshot, matchesReviewSnapshot, pendingTextReviews, planReviewHunk,
+  applyReviewEdits, assertReviewSnapshot, matchesReviewSnapshot, pendingTextReviews, planReviewHunk,
   prepareReviewForAi, readReviewCurrent, rebuildRemainingReview, recordAiReviewChange, settleAppliedReviews,
   signReviewSnapshot, synchronizeReviewState, verifyReviewSnapshot, writeReviewState,
 } from './reviewState.js';
@@ -131,6 +132,12 @@ function commitFileBatch(db, cs, writes, commit) {
       for (const item of prepared) {
         fs.mkdirSync(path.dirname(item.abs), { recursive: true });
         if (item.existed) { fs.renameSync(item.abs, item.backup); item.backed = true; }
+        // An external editor can save while a diff or a batch is being
+        // prepared. Check the actual bytes moved into the rollback journal.
+        if (item.expectedCurrent !== undefined &&
+            (!item.backed || !fs.readFileSync(item.backup).equals(Buffer.from(item.expectedCurrent)))) {
+          throw conflictError([item.row.file_path]);
+        }
         if (item.content !== null) { fs.renameSync(item.next, item.abs); item.installed = true; }
       }
       commit();
@@ -330,14 +337,28 @@ export function updateReviewBase(projectId, filePath, { content, revision, curre
   return withReviewProof(projectId, filePath, synchronizeReviewState(projectId, filePath, snapshot.current));
 }
 
+// Edited reviews can grow a shared project. Charge only the net growth of
+// the proposed writes, against the account that owns the project's files.
+function checkReviewGrowth(db, projectId, writes) {
+  const growth = writes.reduce((sum, write) => sum + Buffer.byteLength(write.content) - Buffer.byteLength(write.expectedCurrent), 0);
+  if (growth <= 0) return;
+  const owner = db.prepare('SELECT u.* FROM users u JOIN projects p ON p.owner_id = u.id WHERE p.id = ?').get(projectId);
+  assertStorageQuota(owner, growth);
+}
+
 export function resolveReviewHunk(projectId, filePath, request) {
   const snapshot = getReviewSnapshot(projectId, filePath);
-  const observed = matchesReviewSnapshot(snapshot, request.revision, request.current, request.reviewProof) ? null
-    : verifyReviewSnapshot(projectId, filePath, request, snapshot);
+  const edited = request.editedText !== undefined;
+  const observed = !edited && !matchesReviewSnapshot(snapshot, request.revision, request.current, request.reviewProof)
+    ? verifyReviewSnapshot(projectId, filePath, request, snapshot) : null;
   const next = planReviewHunk(snapshot, request, observed);
   if (!next) return { ...snapshot, resolved: false, changesets: listChangesets(projectId, 'pending') };
   const db = getDb();
-  const writes = next.current === snapshot.current ? [] : [{ row: { file_path: filePath, content_encoding: 'utf8' }, content: next.current }];
+  const writes = next.current === snapshot.current ? [] : [{
+    row: { file_path: filePath, content_encoding: 'utf8' }, content: next.current,
+    expectedCurrent: edited ? snapshot.current : undefined,
+  }];
+  if (edited) checkReviewGrowth(db, projectId, writes);
   let result;
   commitFileBatch(db, { project_id: projectId }, writes, () => {
     writeReviewState(projectId, filePath, next.base, next.current);
@@ -350,19 +371,25 @@ export function resolveReviewHunk(projectId, filePath, request) {
 
 /** Resolve the current, provenance-aware text delta once per file. Every
  * snapshot is checked before any file or review decision is committed. */
-export function resolveReviewFiles(projectId, { action, files, reconcile } = {}) {
+export function resolveReviewFiles(projectId, request = {}) {
+  const { action, files, reconcile } = request;
   if (!['accept', 'revert'].includes(action)) throw new HttpError(400, '不支持的审阅操作');
   if (!Array.isArray(files) || files.length > 500) throw new HttpError(400, '非法审阅文件列表');
+  if (request.edits !== undefined || request.editedText !== undefined) throw new HttpError(400, '请按文件提交修改块');
   const db = getDb();
   const dir = projectDir(projectId);
   const seen = new Set();
   const inputs = files.map((file) => {
     if (typeof file?.filePath !== 'string' || !file.filePath) throw new HttpError(400, '缺少 filePath 参数');
+    if (file.editedText !== undefined || (file.edits !== undefined && (action !== 'accept' || !Array.isArray(file.edits)))) {
+      throw new HttpError(400, '只能在保留文件时提交修改块列表');
+    }
     const filePath = path.relative(dir, safeJoin(dir, file.filePath)).split(path.sep).join('/');
     if (seen.has(filePath)) throw new HttpError(400, '审阅文件列表包含重复路径');
     seen.add(filePath);
     return { ...file, filePath };
   });
+  const hasEdits = inputs.some((input) => input.edits?.length);
   flushProjectRooms(projectId, { strict: true });
   const plans = inputs.map((input) => {
     const filePath = input.filePath;
@@ -373,7 +400,11 @@ export function resolveReviewFiles(projectId, { action, files, reconcile } = {})
     // Already-settled requests are harmless only if the caller still has the
     // exact current bytes. A stale body must never be used to restore content.
     const stale = snapshot.pending ? !matchesReviewSnapshot(snapshot, input.revision, input.current) : input.current !== snapshot.current;
-    if (stale && reconcile !== true) throw new HttpError(409, '审阅内容已变化，请刷新后重试');
+    if (stale && (reconcile !== true || hasEdits)) throw new HttpError(409, '审阅内容已变化，请刷新后重试');
+    if (input.edits?.length) {
+      const nextCurrent = applyReviewEdits(withReviewProof(projectId, filePath, snapshot), input);
+      return { filePath, snapshot, stale, nextCurrent };
+    }
     const rows = pendingTextReviews(projectId, filePath);
     const removeCreation = action === 'revert' && snapshot.pending && snapshot.base === '' && rows[0]?.before_content === null;
     return { filePath, snapshot, stale, nextCurrent: !snapshot.pending ? (snapshot.deleted ? null : snapshot.current)
@@ -386,12 +417,16 @@ export function resolveReviewFiles(projectId, { action, files, reconcile } = {})
     return { ok: true, synchronized: true, results, changesets: listChangesets(projectId, 'pending') };
   }
   const writes = plans.filter((plan) => plan.snapshot.pending && plan.nextCurrent !== plan.snapshot.current)
-    .map((plan) => ({ row: { file_path: plan.filePath, content_encoding: 'utf8' }, content: plan.nextCurrent }));
+    .map((plan) => ({
+      row: { file_path: plan.filePath, content_encoding: 'utf8' }, content: plan.nextCurrent,
+      expectedCurrent: hasEdits ? plan.snapshot.current : undefined,
+    }));
+  if (hasEdits) checkReviewGrowth(db, projectId, writes);
   const results = [];
   commitFileBatch(db, { project_id: projectId }, writes, () => {
     for (const plan of plans) {
       if (plan.snapshot.pending) {
-        writeReviewState(projectId, plan.filePath, action === 'accept' ? plan.snapshot.current : plan.snapshot.base, plan.nextCurrent ?? '');
+        writeReviewState(projectId, plan.filePath, action === 'accept' ? plan.nextCurrent : plan.snapshot.base, plan.nextCurrent ?? '');
         settleAppliedReviews(projectId, plan.filePath, action === 'accept' ? 'accepted' : 'reverted');
       }
       results.push({ filePath: plan.filePath,

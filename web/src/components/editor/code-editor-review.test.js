@@ -8,18 +8,18 @@ import CodeEditor from './CodeEditor.vue';
 import { useEditorStore } from '../../stores/editor.js';
 import { editorRuntime } from '../../lib/editorRuntime.js';
 import { EditorView } from '@codemirror/view';
-import { undo, undoDepth } from '@codemirror/commands';
+import { redo, undo, undoDepth } from '@codemirror/commands';
 import { diffDecoField } from '../../lib/diffDecorations.js';
 import { api } from '../../api.js';
 const collab = vi.hoisted(() => ({ session: null }));
 vi.mock('./FilePreview.vue', () => ({ default: { render: () => null } }));
-vi.mock('../../api.js', () => ({ api: { get: vi.fn(), post: vi.fn(), raw: vi.fn() } }));
-vi.mock('../../stores/ui.js', () => ({ useUiStore: () => ({ error: vi.fn() }) }));
+vi.mock('../../api.js', () => ({ api: { get: vi.fn(), post: vi.fn(), raw: vi.fn() }, getToken: () => '' }));
+vi.mock('../../stores/ui.js', () => ({ useUiStore: () => ({ error: vi.fn(), toast: vi.fn() }) }));
 vi.mock('../../lib/collabClient.js', () => ({ attachCollab: () => collab.session, detachCollab: vi.fn(), detachProjectCollab: vi.fn(), subscribeProjectPresence: () => () => {}, detachAllCollab: vi.fn(), setPresenceListener: vi.fn(), pendingProjectEdits: vi.fn() }));
 let app, el, awareness, doc;
 const flush = async () => { for (let i = 0; i < 5; i++) { await Promise.resolve(); await nextTick(); } };
 const changesets = [{ id: 1, applied: true, status: 'pending', files: [{ filePath: 'main.tex', status: 'pending', applied: true }] }];
-async function mount({ room, disk = room, synced = true }) {
+async function mount({ room, disk = room, synced = true, initialReview }) {
   const pinia = createPinia(); setActivePinia(pinia);
   const s = useEditorStore(); s.projectId = 'a'; s.activeFile = 'main.tex'; s.openFiles = ['main.tex'];
   doc = new Y.Doc(); const ytext = doc.getText('codemirror'); if (room) ytext.insert(0, room);
@@ -30,6 +30,7 @@ async function mount({ room, disk = room, synced = true }) {
   collab.session = { doc, ytext, provider, resetCbs: new Set(), requestSync: vi.fn() };
   api.raw.mockResolvedValue({ text: async () => disk });
   api.get.mockResolvedValue({ changesets });
+  if (initialReview) s._openReviewSnapshot([1], 'main.tex', true, false, initialReview);
   el = document.createElement('div'); document.body.appendChild(el);
   app = createApp(CodeEditor); app.use(pinia); app.mount(el); await flush();
   return { s, provider, ytext, emit, view: editorRuntime.view };
@@ -367,6 +368,199 @@ describe('CodeEditor atomic review snapshots', () => {
   });
 });
 
+
+describe('editable signed reviews with live collaboration', () => {
+  const current = 'title\nAI one\ncontext\nAI two\n';
+  const base = 'title\nold one\ncontext\nold two\n';
+  const signed = { base, current, revision: 7, pending: true, reviewProof: 'review-7' };
+  async function open(s, snapshot = signed) {
+    api.get.mockResolvedValue(snapshot);
+    await s.openDiffReview([1], 'main.tex', true, true);
+    await flush();
+  }
+
+  it('attaches a review that predates mounting the code editor and leaves deleted-only snapshots read-only', async () => {
+    const { s, ytext, view } = await mount({ room: current, initialReview: signed });
+    expect(el.querySelectorAll('.cm-line.cm-diff-add')).toHaveLength(2);
+    expect(view.state.readOnly).toBe(false);
+    expect(api.get).not.toHaveBeenCalled();
+    view.dispatch({ changes: { from: current.indexOf('AI one'), insert: 'draft ' } });
+    expect(ytext.toString()).toBe(current);
+    s.closeDiffReview(); await flush();
+    s.reviewDrafts.clear();
+    await open(s, { ...signed, base: 'deleted\n' + current, revision: 8, reviewProof: 'review-8' });
+    expect(el.querySelector('.cm-diff-del-widget')?.textContent).toBe('deleted');
+    expect(view.state.readOnly).toBe(true);
+    expect(view.contentDOM.getAttribute('contenteditable')).toBe('false');
+  });
+
+  it('never persists comment offsets computed from unaccepted draft text', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { s, view } = await mount({ room: current });
+      const start = current.indexOf('context');
+      s.reviews = [{ id: 1, status: 'open', filePath: 'main.tex', start, end: start + 4 }];
+      await flush();
+      await open(s);
+      view.dispatch({ changes: { from: current.indexOf('AI one'), insert: 'unaccepted\n' } });
+      await vi.advanceTimersByTimeAsync(550);
+      expect(api.post).not.toHaveBeenCalled();
+      s.closeDiffReview(); await flush();
+      expect(el.querySelector('.cm-review-open')?.textContent).toBe('cont');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps drafts and undo local, selects the clicked hunk and restores ordinary history on exit', async () => {
+    const { s, ytext, view } = await mount({ room: current.slice(1) });
+    view.dispatch({ changes: { from: 0, insert: 't' } });
+    expect(ytext.toString()).toBe(current);
+    const updates = vi.fn(); doc.on('update', updates);
+    await open(s);
+    expect(view.state.readOnly).toBe(false);
+    expect(undo(view)).toBe(false);
+    view.dispatch({ selection: { anchor: current.indexOf('AI two') } });
+    expect(s.diffReview.hunkIdx).toBe(1);
+    view.dispatch({ changes: { from: 0, insert: 'bad' } });
+    expect(view.state.doc.toString()).toBe(current);
+    const { from, to } = view.state.doc.line(2);
+    view.dispatch({ changes: { from, to, insert: 'draft\nline 2' }, userEvent: 'input.paste' });
+    expect(s.diffReview.hunkIdx).toBe(0);
+    expect(s.reviewDrafts.get('main.tex').edits).toEqual({ 0: 'draft\nline 2\n' });
+    s.navDiffHunk(1); await flush();
+    expect(undo(view)).toBe(true);
+    expect(s.reviewDrafts.has('main.tex')).toBe(false);
+    expect(redo(view)).toBe(true);
+    expect(ytext.toString()).toBe(current);
+    s.closeDiffReview(); await flush();
+    expect(view.state.doc.toString()).toBe(current);
+    await open(s);
+    expect(view.state.doc.toString()).toBe(current.replace('AI one', 'draft\nline 2'));
+    expect(undo(view)).toBe(false);
+    s.closeDiffReview(); await flush();
+    expect(updates).not.toHaveBeenCalled();
+    expect(undo(view)).toBe(true);
+    expect(ytext.toString()).toBe(current.slice(1));
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it('keeps stale edits recoverable when the room changes and resumes editing only after clearing them', async () => {
+    const { s, ytext, view } = await mount({ room: current });
+    await open(s);
+    view.dispatch({ changes: { from: current.indexOf('AI one'), insert: 'draft ' } });
+    const next = { base: 'human\n' + base, current: 'human\n' + current, pending: true, revision: 8, reviewProof: 'review-8' };
+    api.get.mockResolvedValue(next);
+    ytext.insert(0, 'human\n'); await flush();
+    expect(s.diffReview.stale).toBe(true);
+    expect(view.state.readOnly).toBe(true);
+    expect(view.state.doc.toString()).toBe(next.current);
+    await s.refreshDiffReview(); await flush();
+    expect(s.reviewDrafts.get('main.tex')).toMatchObject({ stale: true, edits: { 0: 'draft AI one\n' } });
+    expect(view.state.readOnly).toBe(true);
+    s.clearStaleReviewDraft('main.tex'); await flush();
+    expect(view.state.readOnly).toBe(false);
+    expect(undo(view)).toBe(false);
+    view.dispatch({ changes: { from: next.current.indexOf('AI two'), insert: 'other ' } });
+    expect(s.reviewDrafts.get('main.tex').edits).toEqual({ 1: 'other AI two\n' });
+    s.closeDiffReview(); await flush();
+    expect(view.state.doc.toString()).toBe(next.current);
+    expect(ytext.toString()).toBe(next.current);
+    view.dispatch({ changes: { from: 0, insert: 'normal ' } });
+    expect(ytext.toString()).toBe('normal ' + next.current);
+  });
+
+  it('locks a disconnected or read-only review and keeps the same draft isolated after a handshake', async () => {
+    const { s, ytext, view, provider, emit } = await mount({ room: current });
+    await open(s);
+    const from = current.indexOf('AI one');
+    view.dispatch({ changes: { from, insert: 'draft ' } });
+    const text = view.state.doc.toString();
+    const updates = vi.fn(); doc.on('update', updates);
+    provider.synced = false; emit('status', { status: 'disconnected' }); await flush();
+    expect(view.state.readOnly).toBe(true);
+    view.dispatch({ changes: { from, insert: 'offline' } });
+    provider.synced = true; emit('sync', true); await flush();
+    expect(view.state.doc.toString()).toBe(text);
+    expect(view.state.readOnly).toBe(false);
+    for (const flag of ['readOnly', 'reviewMode', 'reviewBusy']) {
+      s[flag] = true; await flush();
+      expect(view.state.readOnly).toBe(true);
+      view.dispatch({ changes: { from, insert: 'forbidden' } });
+      expect(view.state.doc.toString()).toBe(text);
+      s[flag] = false; await flush();
+      expect(view.state.readOnly).toBe(false);
+    }
+    view.dispatch({ changes: { from, insert: 'more ' } });
+    expect(view.state.doc.toString()).toContain('more draft AI one');
+    expect(ytext.toString()).toBe(current);
+    expect(updates).not.toHaveBeenCalled();
+  });
+
+  it('detaches from the old Y.Text on a room reset and binds the new one only after review', async () => {
+    const { s, view, provider, emit, ytext: previous } = await mount({ room: current });
+    const oldDoc = doc, oldAwareness = awareness;
+    try {
+      await open(s);
+      const from = current.indexOf('AI one');
+      view.dispatch({ changes: { from, insert: 'local ' } });
+      doc = new Y.Doc();
+      const replacement = doc.getText('codemirror');
+      replacement.insert(0, current);
+      awareness = new Awareness(doc);
+      Object.assign(collab.session, { doc, ytext: replacement });
+      Object.assign(provider, { synced: false, awareness });
+      for (const reset of collab.session.resetCbs) reset();
+      expect(view.state.readOnly).toBe(true);
+      provider.synced = true;
+      emit('sync', true);
+      await flush();
+      previous.insert(0, 'ignored ');
+      await flush();
+      expect(s.diffReviewSyncing).toBe(false);
+      expect(view.state.readOnly).toBe(false);
+      view.dispatch({ changes: { from, insert: 'new ' } });
+      expect(view.state.doc.toString()).toContain('new local AI one');
+      expect(replacement.toString()).toBe(current);
+      s.closeDiffReview(); await flush();
+      view.dispatch({ changes: { from: 0, insert: 'normal ' } });
+      expect(replacement.toString()).toBe('normal ' + current);
+      expect(previous.toString()).toBe('ignored ' + current);
+    } finally { oldAwareness.destroy(); oldDoc.destroy(); }
+  });
+
+  it.each(['before', 'after'])('waits for an accepted draft arriving %s the HTTP result without echoing it into Yjs', async order => {
+    const { s, ytext, view } = await mount({ room: current });
+    await open(s);
+    const { from, to } = view.state.doc.line(2);
+    const updates = vi.fn(); doc.on('update', updates);
+    view.dispatch({ changes: { from, to, insert: 'final' } });
+    const applyRoom = () => doc.transact(() => { ytext.delete(from, to - from); ytext.insert(from, 'final'); });
+    const accepted = current.replace('AI one', 'final');
+    api.post.mockImplementationOnce(async () => {
+      if (order === 'before') applyRoom();
+      return { current: accepted, base: base.replace('old one', 'final'), pending: true,
+        revision: 8, reviewProof: 'review-8', resolved: true, changesets };
+    });
+    expect(await s.saveCurrentHunk()).toBe(true); await flush();
+    expect(api.post).toHaveBeenCalledWith('/api/projects/a/review/hunk',
+      expect.objectContaining({ current, action: 'accept', editedText: 'final\n', reviewProof: 'review-7' }));
+    if (order === 'after') {
+      expect(s.diffReview.waitingForRoom).toBe(true);
+      expect(view.state.readOnly).toBe(true);
+      expect(ytext.toString()).toBe(current);
+      applyRoom(); await flush();
+    }
+    expect(s.diffReviewSyncing).toBe(false);
+    expect(s.reviewDrafts.has('main.tex')).toBe(false);
+    expect(view.state.doc.toString()).toBe(accepted);
+    expect(view.state.readOnly).toBe(false);
+    expect(undo(view)).toBe(false);
+    expect(ytext.toString()).toBe(accepted);
+    expect(updates).toHaveBeenCalledTimes(1);
+    s.closeDiffReview(); await flush();
+    expect(undo(view)).toBe(false);
+    expect(updates).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('CodeEditor offline snapshot causality', () => {
   it('does not publish a delayed offline HTTP response after a live handshake and edit', async () => {

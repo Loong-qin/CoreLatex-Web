@@ -3,12 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { api } from '../api.js';
 import { useEditorStore } from './editor.js';
+import { useAuthStore } from './auth.js';
 import { editorRuntime } from '../lib/editorRuntime.js';
 import { pendingProjectEdits } from '../lib/collabClient.js';
 const ui = vi.hoisted(() => ({ error: vi.fn() }));
 vi.mock('./ui.js', () => ({ useUiStore: () => ui }));
 
 vi.mock('../api.js', () => ({
+  getToken: () => '',
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), raw: vi.fn() },
 }));
 vi.mock('../lib/collabClient.js', () => ({
@@ -31,6 +33,28 @@ beforeEach(() => {
 });
 
 describe('review refresh', () => {
+  it('persists only edited blocks and restores them for the same account, project and signed review', async () => {
+    const s = useEditorStore(), auth = useAuthStore();
+    api.get.mockResolvedValue({ project: { publicId: 'a' }, myRole: 'owner' });
+    auth.user = { id: 1 };
+    await s.init('a');
+    const snapshot = { base: 'private context\nold\n', current: 'private context\nAI\n', revision: 2, reviewProof: 'signed' };
+    s._openReviewSnapshot([1], 'main.tex', true, false, snapshot);
+    s.updateReviewDraft(s.diffReview, { 0: 'hand edit\n' }, 0);
+    expect(JSON.stringify(localStorage)).not.toContain('private context');
+    auth.user = { id: 2 };
+    await s.init('a');
+    expect(s.reviewDrafts.size).toBe(0);
+    auth.user = { id: 1 };
+    await s.init('a');
+    s._openReviewSnapshot([1], 'main.tex', true, false, snapshot);
+    expect(s.reviewDrafts.get('main.tex').edits).toEqual({ 0: 'hand edit\n' });
+    s._openReviewSnapshot([1], 'main.tex', true, false, { ...snapshot, reviewProof: 'next' });
+    expect(s.reviewDrafts.get('main.tex').stale).toBe(true);
+    s.clearStaleReviewDraft('main.tex');
+    expect(JSON.stringify(localStorage)).not.toContain('hand edit');
+    s.reset();
+  });
   it('keeps aggregated review while any changeset for its file remains pending', async () => {
     const s = useEditorStore();
     s.projectId = 'a';

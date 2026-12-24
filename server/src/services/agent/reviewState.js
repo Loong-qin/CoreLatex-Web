@@ -214,22 +214,85 @@ function remapReviewHunk(snapshot, observed, matchesCoordinates) {
   return hunk.baseStart === baseStart && hunk.docStart === docStart ? hunk : null;
 }
 
+const hunkCoordinates = ['baseFrom', 'baseTo', 'docFrom', 'docTo'];
+
+function checkCoordinates(input) {
+  if (hunkCoordinates.some((key) => !Number.isSafeInteger(input?.[key]))) throw new HttpError(400, '非法修改块坐标');
+}
+
+function sameCoordinates(hunk, input) {
+  return hunkCoordinates.every((key) => hunk[key] === input[key]);
+}
+
+// A local draft belongs to one signed diff. Never remap it, even when an
+// unedited decision could safely follow the same lines to a newer snapshot.
+function assertEditableSnapshot(snapshot, input) {
+  if (!snapshot.pending || typeof input.reviewProof !== 'string' || (input.base !== undefined && input.base !== snapshot.base)) {
+    throw new HttpError(409, '审阅内容已变化，请刷新后重试');
+  }
+  assertReviewSnapshot(snapshot, input.revision, input.current, input.reviewProof);
+}
+
+function checkedEdit(snapshot, hunk, text) {
+  if (hunk.docStart === hunk.docEnd) throw new HttpError(400, '无法编辑纯删除的修改块');
+  if (typeof text !== 'string' || !text.isWellFormed() || text.includes('\0')) throw new HttpError(400, '请输入有效的 UTF-8 文本');
+  // Empty text removes the block. Otherwise preserve the separator before
+  // the next unchanged line, including its original line-ending convention.
+  if (text && hunk.docEnd < snapshot.current.length) {
+    const separator = snapshot.current.endsWith('\r\n', hunk.docEnd) ? '\r\n' : '\n';
+    if (!text.endsWith(separator) || (separator === '\n' && text.endsWith('\r\n'))) {
+      throw new HttpError(400, '请保留修改块末尾的换行符');
+    }
+  }
+  return text;
+}
+
+export function applyReviewEdits(snapshot, input) {
+  assertEditableSnapshot(snapshot, input);
+  const edits = new Map();
+  for (const edit of input.edits) {
+    checkCoordinates(edit);
+    if (edits.has(edit.docFrom)) throw new HttpError(400, '修改块重复');
+    edits.set(edit.docFrom, edit);
+  }
+  // All offsets refer to the original diff. Walk that diff once in document
+  // order so earlier replacements can change length without shifting others.
+  const parts = [];
+  let start = 0;
+  for (const hunk of reviewHunks(snapshot.base, snapshot.current)) {
+    const edit = edits.get(hunk.docFrom);
+    if (!edit || !sameCoordinates(hunk, edit)) continue;
+    parts.push(snapshot.current.slice(start, hunk.docStart), checkedEdit(snapshot, hunk, edit.editedText));
+    start = hunk.docEnd;
+    edits.delete(hunk.docFrom);
+  }
+  if (edits.size) throw new HttpError(409, '修改块已变化，请刷新后重试');
+  return parts.join('') + snapshot.current.slice(start);
+}
+
 export function planReviewHunk(snapshot, request, observed = null) {
+  const edited = request.editedText !== undefined;
+  if (request.edits !== undefined || (edited && request.action !== 'accept')) throw new HttpError(400, '只能在保留修改块时提交编辑');
+  if (edited) assertEditableSnapshot(snapshot, request);
   const matchesSnapshot = matchesReviewSnapshot(snapshot, request.revision, request.current, request.reviewProof);
   if (!matchesSnapshot && !observed) assertReviewSnapshot(snapshot, request.revision, request.current, request.reviewProof);
   if (!['accept', 'revert'].includes(request.action)) throw new HttpError(400, '不支持的审阅操作');
-  const keys = ['baseFrom', 'baseTo', 'docFrom', 'docTo'];
-  if (keys.some((key) => !Number.isSafeInteger(request[key]))) throw new HttpError(400, '非法修改块坐标');
+  checkCoordinates(request);
   if (!snapshot.pending || (!matchesSnapshot && !observed.canRemap)) {
     if (observed) return null;
     throw new HttpError(409, '该文件已无待审AI修改');
   }
-  const matchesCoordinates = (hunk) => keys.every((key) => hunk[key] === request[key]);
+  const matchesCoordinates = (hunk) => sameCoordinates(hunk, request);
   const hunk = matchesSnapshot ? reviewHunks(snapshot.base, snapshot.current).find(matchesCoordinates)
     : remapReviewHunk(snapshot, observed, matchesCoordinates);
   if (!hunk && observed) return null;
   if (!hunk) throw new HttpError(409, '修改块已变化，请刷新后重试');
-  return request.action === 'accept'
-    ? { base: snapshot.base.slice(0, hunk.baseStart) + snapshot.current.slice(hunk.docStart, hunk.docEnd) + snapshot.base.slice(hunk.baseEnd), current: snapshot.current }
-    : { base: snapshot.base, current: snapshot.current.slice(0, hunk.docStart) + snapshot.base.slice(hunk.baseStart, hunk.baseEnd) + snapshot.current.slice(hunk.docEnd) };
+  if (request.action === 'revert') {
+    return { base: snapshot.base, current: snapshot.current.slice(0, hunk.docStart) + snapshot.base.slice(hunk.baseStart, hunk.baseEnd) + snapshot.current.slice(hunk.docEnd) };
+  }
+  const text = edited ? checkedEdit(snapshot, hunk, request.editedText) : snapshot.current.slice(hunk.docStart, hunk.docEnd);
+  return {
+    base: snapshot.base.slice(0, hunk.baseStart) + text + snapshot.base.slice(hunk.baseEnd),
+    current: edited ? snapshot.current.slice(0, hunk.docStart) + text + snapshot.current.slice(hunk.docEnd) : snapshot.current,
+  };
 }

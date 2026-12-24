@@ -297,7 +297,7 @@ for (const failState of [false, true]) {
     assert.deepEqual(saved(), []);
     const original = fs.writeFileSync;
     fs.writeFileSync = function(file, ...args) {
-      if (failState ? String(file).includes('/.build/collab/') : String(file) === f.file) throw new Error('injected persistence failure');
+      if (failState ? path.dirname(String(file)) === path.join(f.dir, '.build', 'collab') : String(file) === f.file) throw new Error('injected persistence failure');
       return original.call(this, file, ...args);
     };
     try { assert.throws(() => collab.flushProjectRooms(f.project.id, { strict: true }), /injected persistence failure/); }
