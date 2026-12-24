@@ -7,6 +7,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useEditorStore } from '../../stores/editor.js';
 import { useEditorRuntime } from '../../lib/editorRuntime.js';
+import { diagnosticMarks } from '../../lib/compileDiagnostics.js';
 import { getReviewHunks } from '../../lib/editableReview.js';
 import { buildReviewRanges } from '../../lib/reviewDecorations.js';
 
@@ -99,22 +100,19 @@ function refresh() {
       });
     });
   }
-  // 编译错误/警告（仅当前打开文件的）
-  const issues = [
-    ...store.compile.errors.map((e) => ({ ...e, kind: 'error' })),
-    ...store.compile.warnings.map((w) => ({ ...w, kind: 'warning' })),
-  ];
-  for (const it of issues) {
-    if (!it.line || (it.file && it.file !== store.activeFile)) continue;
-    const lineNo = Math.min(Math.max(1, Number(it.line)), doc.lines);
+  // Derive these from the mapped ranges in the editor, not stale log lines.
+  const diagnostics = view.state.field(diagnosticMarks, false);
+  diagnostics?.between(0, doc.length, (from, to, mark) => {
+    const { issue, approximate } = mark.spec;
+    const line = doc.lineAt(from).number;
     list.push({
-      key: `${it.kind}${list.length}`,
-      type: it.kind,
-      top: yPct(view, doc, lineNo),
-      title: `${it.kind === 'error' ? '错误' : '警告'} · 第 ${lineNo} 行：${String(it.message || '').slice(0, 120)}`,
-      line: lineNo,
+      key: `${issue.kind}${list.length}`,
+      type: issue.kind,
+      top: yPct(view, doc, line),
+      title: `${issue.kind === 'error' ? '错误' : '警告'} · 第 ${line} 行：${String(issue.message || '').slice(0, 120)}`,
+      line, ...(!approximate ? { from, to } : {}),
     });
-  }
+  });
   // 选中词：标注该词在全文的其余出现位置
   const sel = store.selection;
   if (sel && sel.file === store.activeFile) {

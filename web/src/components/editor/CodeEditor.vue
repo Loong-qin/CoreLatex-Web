@@ -13,6 +13,17 @@
         <span class="tab-name">{{ basename(f) }}</span>
         <span class="tab-close" title="关闭" @click.stop="store.closeFile(f)">×</span>
       </div>
+      <div v-if="fileIssues.length && !store.diffReview" class="file-issues">
+        <ElPopover :trigger="['hover', 'focus']" placement="bottom-end" :persistent="false"
+          :show-after="180" :hide-after="180" :show-arrow="false" width="auto" role="dialog">
+          <template #reference>
+            <button type="button" :class="{ error: fileIssues.some(item => item.issue.kind === 'error') }">
+              {{ fileIssueLabel }} · {{ fileIssues.length }}
+            </button>
+          </template>
+          <CompileIssueDetails :items="fileIssues" :can-fix="diagnostics.canFix" @fix="diagnostics.fixFileIssue" />
+        </ElPopover>
+      </div>
     </div>
 
     <div v-if="recoveryDrafts.length" class="recovery-banner" role="status">
@@ -62,7 +73,10 @@
 </template>
 
 <script setup>
-import { ref, watch, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
+import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
+import { ElPopover } from 'element-plus';
+import CompileIssueDetails from './CompileIssueDetails.vue';
+import { useEditorDiagnostics } from '../../lib/useEditorDiagnostics.js';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, Decoration } from '@codemirror/view';
 import { EditorState, Compartment, Transaction } from '@codemirror/state';
 import { defaultKeymap, history, historyField, historyKeymap } from '@codemirror/commands';
@@ -82,7 +96,7 @@ import { useEditorRuntime } from '../../lib/editorRuntime.js';
 import { useProjectContext } from '../../lib/projectContext.js';
 import { parseLatexOutline } from '../../lib/outline.js';
 import { reviewDecorationsExtension } from '../../lib/reviewDecorations.js';
-import { setDiffDeco, diffDecoField, reviewHunksFor, diagDecoField, setDiagDeco, buildDiagDeco, searchHlField, setSearchHl, buildSearchHlDeco } from '../../lib/diffDecorations.js';
+import { setDiffDeco, diffDecoField, reviewHunksFor, searchHlField, setSearchHl, buildSearchHlDeco } from '../../lib/diffDecorations.js';
 import { getReviewDrafts, getReviewEditIndex, getReviewHunks, reviewDraftText, reviewEditing, reviewField, setReviewSnapshot } from '../../lib/editableReview.js';
 
 const emit = defineEmits(['context-menu', 'save-compile', 'add-review']);
@@ -156,6 +170,7 @@ function restoreViewport(entry) {
   });
 }
 function suspendViewport() {
+  diagnostics.hide(store.activeFile);
   if (activeSnapshotController) {
     deferredActiveLoad = true;
     activeLoad++;
@@ -175,7 +190,11 @@ function resumeViewport() {
   nextTick(() => {
     if (!viewActive || !(projectContext?.active.value ?? true)) return;
     if (deferredActiveLoad) { deferredActiveLoad = false; showActive(store.activeFile); }
-    else restoreViewport(views.get(store.activeFile));
+    else {
+      const entry = views.get(store.activeFile);
+      if (entry) diagnostics.show(entry);
+      restoreViewport(entry);
+    }
     const dr = store.diffReview;
     if (dr && !views.get(dr.filePath)?.diffing) enterReviewFor(dr);
     updateReviewRefreshVisibility();
@@ -590,18 +609,12 @@ watch([() => store.reviewBusy, () => store.diffReview?.busy], ([busy, resolving]
   if (!busy && !resolving && store.diffReviewSyncing) queueReviewRefresh(entry);
 });
 
-// 编译诊断（错误/警告）→ 当前文件对应行加标识：淡底 + 波浪下划线。
-// 编译完成 / 切换文件 / 重新打开文件时刷新；诊断清空后自动移除。
-function applyDiag() {
-  const entry = views.get(store.activeFile);
-  if (!entry || entry.destroyed) return;
-  const deco = buildDiagDeco(store.compile.errors, store.compile.warnings, entry.view.state.doc);
-  entry.view.dispatch({ effects: setDiagDeco.of(deco) });
-}
-watch(
-  () => [store.compile.status, store.compile.errors, store.compile.warnings, store.activeFile],
-  () => applyDiag()
-);
+const diagnostics = useEditorDiagnostics(store, views, loadState);
+const { extension: diagnosticExtension, fileIssues } = diagnostics;
+const fileIssueLabel = computed(() => {
+  const kinds = new Set(fileIssues.value.map(item => item.issue.kind));
+  return kinds.size > 1 ? '文件问题' : kinds.has('error') ? '文件错误' : '文件警告';
+});
 
 // 搜索命中高亮：搜索面板的当前文件命中整批标黄，与概览条的搜索标记联动
 function applySearchHl() {
@@ -745,7 +758,7 @@ function createView(path, fallbackText) {
       readOnlyConf.of(readOnlyExtension(true)),
       collabConf.of([]),
       diffConf.of([]),
-      diagDecoField,
+      diagnosticExtension,
       searchHlField,
       commentsConf.of(reviewDecorationsExtension({ store, filePath: path })),
       EditorView.updateListener.of((u) => {
@@ -1042,7 +1055,7 @@ async function showActive(path) {
   scheduleOutline(entry, true);
   updateCursor(entry);
   updateSelection(entry);
-  applyDiag(); // 打开文件即标出已有的编译错误/警告
+  diagnostics.show(entry);
   // 从 Visual 切回：按文档进度锚点定位到对应代码段（一次性消费）
   if (store.pendingViewAnchor != null) {
     const ratio = store.pendingViewAnchor;
@@ -1085,7 +1098,8 @@ watch(() => store.restoredAnchors, () => {
   delete store.restoredAnchors[path];
   applyAnchorRatio(entry, ratio);
 });
-watch(() => store.activeFile, (path) => {
+watch(() => store.activeFile, (path, previous) => {
+  diagnostics.hide(previous);
   updateReviewRefreshVisibility();
   showActive(path);
 });
@@ -1246,17 +1260,38 @@ onBeforeUnmount(() => {
   text-decoration: line-through;
   text-decoration-color: rgba(255, 227, 224, 0.85);
 }
-/* 编译诊断：错误/警告行淡底 + 波浪下划线 */
-.cm-host :deep(.cm-diag-error-line) { background: rgba(229, 83, 75, 0.07); }
-.cm-host :deep(.cm-diag-error-mark) {
-  text-decoration: underline wavy var(--danger) 1px;
-  text-underline-offset: 4px;
+/* 编译标记与语法高亮、审阅背景独立。 */
+.cm-host :deep(.cm-diag-error-mark), .cm-host :deep(.cm-diag-warning-mark) {
+  text-decoration: underline wavy var(--danger) 1.3px;
+  text-decoration-skip-ink: none;
+  text-underline-offset: .2em;
 }
-.cm-host :deep(.cm-diag-warning-line) { background: rgba(217, 166, 54, 0.07); }
-.cm-host :deep(.cm-diag-warning-mark) {
-  text-decoration: underline wavy var(--warn) 1px;
-  text-underline-offset: 4px;
+.cm-host :deep(.cm-diag-warning-mark) { text-decoration-color: var(--warn); }
+.cm-host :deep(.cm-tooltip-hover:has(.compile-details)) {
+  z-index: 40;
+  padding: 10px 12px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 16%);
 }
+.file-issues {
+  position: sticky;
+  right: 0;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 0 9px;
+  background: var(--bg2);
+}
+.file-issues button {
+  padding: 2px 8px; border: 1px solid transparent; border-radius: 6px;
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+  color: var(--warn); background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.file-issues button.error { color: var(--danger); }
+.file-issues button:hover, .file-issues button:focus-visible { border-color: currentColor; }
 /* 搜索命中高亮（白天/夜间都醒目的琥珀黄） */
 .cm-host :deep(.cm-search-hl) {
   background: rgba(255, 193, 7, 0.4);

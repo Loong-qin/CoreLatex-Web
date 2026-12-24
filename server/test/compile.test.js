@@ -43,6 +43,7 @@ async function startCompileTestApp() {
     baseUrl: `http://127.0.0.1:${port}`,
     async close() {
       await new Promise((r) => server.close(r));
+      resetDb();
       fs.rmSync(dataDir, { recursive: true, force: true });
     },
   };

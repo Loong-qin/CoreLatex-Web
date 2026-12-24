@@ -20,18 +20,6 @@ export function reviewHunksFor(base, docText) {
 /** 载入/清除 diff 装饰的 effect（值为 Decoration.set，坐标即真实文档坐标） */
 export const setDiffDeco = StateEffect.define();
 
-// 编译诊断（错误/警告）装饰：随编译结果整批替换
-export const setDiagDeco = StateEffect.define();
-
-export const diagDecoField = StateField.define({
-  create: () => Decoration.none,
-  update(value, tr) {
-    value = value.map(tr.changes);
-    for (const e of tr.effects) if (e.is(setDiagDeco)) value = e.value;
-    return value;
-  },
-  provide: (f) => EditorView.decorations.from(f),
-});
 
 // 搜索命中高亮装饰：随搜索面板结果整批替换
 export const setSearchHl = StateEffect.define();
@@ -60,24 +48,6 @@ export function buildSearchHlDeco(items, doc) {
   return ranges.length ? Decoration.set(ranges, true) : Decoration.none;
 }
 
-/** 编译诊断 → 装饰：错误/警告行整行淡底 + 文字波浪下划线 */
-export function buildDiagDeco(errors, warnings, doc) {
-  const ranges = [];
-  const push = (list, kind) => {
-    for (const it of list || []) {
-      const lineNo = Number(it.line);
-      if (!lineNo || lineNo < 1 || lineNo > doc.lines) continue;
-      const ln = doc.line(lineNo);
-      ranges.push(Decoration.line({ class: `cm-diag-${kind}-line` }).range(ln.from));
-      if (ln.to > ln.from) {
-        ranges.push(Decoration.mark({ class: `cm-diag-${kind}-mark` }).range(ln.from, ln.to));
-      }
-    }
-  };
-  push(errors, 'error');
-  push(warnings, 'warning');
-  return ranges.length ? Decoration.set(ranges, true) : Decoration.none;
-}
 
 export const diffDecoField = StateField.define({
   create: () => Decoration.none,
