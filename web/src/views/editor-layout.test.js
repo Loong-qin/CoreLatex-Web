@@ -229,6 +229,30 @@ describe('workbench layout controls', () => {
     expect(visible('.side-panel')).toBe(false); expect(el.querySelector('.panel-backdrop')).toBeNull();
     expect(state.store.sidebar).toBe('tree'); expect(state.store.rightTab).toBe('info');
   });
+  it('resizes the tree in zoomed screen coordinates and reserves both dividers and all headers', async () => {
+    localStorage.setItem('corelatex.sideZoom', '1.6');
+    await mount();
+    const panel = el.querySelector('.tree-panel-cache');
+    const [tree, workspace, outline] = panel.querySelectorAll('.pane');
+    const splitter = panel.querySelector('.h-splitter');
+    Object.defineProperty(panel, 'clientHeight', { value: 250 });
+    Object.defineProperty(splitter, 'offsetHeight', { value: 5 });
+    Object.defineProperty(tree, 'offsetHeight', { value: 108 });
+    Object.defineProperty(workspace, 'offsetHeight', { value: 60 });
+    panel.getBoundingClientRect = () => ({ top: 90, height: 400 });
+    splitter.getBoundingClientRect = () => ({ height: 8 });
+    splitter.dispatchEvent(new MouseEvent('pointerdown', { clientY: 267 }));
+    window.dispatchEvent(new MouseEvent('pointermove', { clientY: 315 }));
+    await flush();
+    expect(tree.style.flexBasis).toBe('57.5%');
+    window.dispatchEvent(new MouseEvent('pointermove', { clientY: 450 }));
+    window.dispatchEvent(new MouseEvent('pointerup'));
+    await flush();
+    expect([tree, workspace, outline].map(pane => pane.style.flexBasis)).toEqual(['70%', '15%', '15%']);
+    splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }));
+    await flush();
+    expect([tree, workspace, outline].map(pane => pane.style.flexBasis)).toEqual(['45%', '25%', '30%']);
+  });
   it('keyboard separators resize in physical directions and double click restores defaults', async () => {
     await mount();
     const left = el.querySelector('[aria-label="左侧面板宽度"]');

@@ -4,7 +4,7 @@
       <div class="preview-title">
         <span class="preview-icon">{{ kind === 'pdf' ? 'PDF' : kind === 'image' ? 'IMG' : kind === 'media' ? 'MEDIA' : 'FILE' }}</span>
         <div>
-          <strong>{{ basename(path) }}</strong>
+          <strong :title="path">{{ basename(path) }}</strong>
           <small>{{ label }}</small>
         </div>
       </div>
@@ -208,7 +208,7 @@ onBeforeUnmount(() => { disposed = true; requestId++; controller?.abort(); contr
 </script>
 
 <style scoped>
-.file-preview { display:flex; flex-direction:column; height:100%; min-height:0; background:var(--bg); color:var(--fg); }
+.file-preview { display:flex; flex-direction:column; height:100%; min-height:0; background:var(--bg); color:var(--fg); container-type:inline-size; }
 .preview-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; border-bottom:1px solid var(--border); background:var(--bg2); flex:0 0 auto; }
 .preview-title { display:flex; align-items:center; gap:10px; min-width:0; }
 .preview-title strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -249,6 +249,16 @@ button:disabled { opacity:.45; cursor:not-allowed; }
 .media-stage video { border-radius: var(--radius-md); box-shadow: var(--shadow-md); }
 .file-badge { border-radius: var(--radius-md); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); color: var(--accent-hover); letter-spacing: .04em; }
 .unsupported-state strong { letter-spacing: -.01em; }
+.preview-title > div { min-width: 0; }
+.download-button { flex: none; }
+.preview-state { justify-content: safe center; overflow: auto; overflow-wrap: anywhere; }
+@container (max-width: 360px) {
+  .preview-header { padding: 7px 9px; gap: 6px; }
+  .preview-title { gap: 6px; }
+  .pdf-stage, .preview-state, .image-stage, .media-stage { padding: 8px; }
+  .pdf-toolbar { max-width: 100%; flex-wrap: wrap; justify-content: center; gap: 5px; font-size: 12px; }
+  .pdf-toolbar button { padding-inline: 6px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .download-button,.retry-button,.pdf-toolbar button { transition: none; }
 }

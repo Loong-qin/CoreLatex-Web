@@ -493,7 +493,7 @@ async function createFile() {
 .tree-error button { border: 0; background: transparent; color: var(--accent); cursor: pointer; }
 .tree-notice { padding: 7px 9px; color: var(--fg-muted); font-size: 12px; }
 .tree-notice button { border: 0; background: transparent; color: var(--accent); cursor: pointer; padding: 0; }
-.tree-scroll { flex: 1; min-height: 100px; overflow: auto; padding: 5px 5px 7px; }
+.tree-scroll { flex: 1; min-height: 0; overflow: auto; padding: 5px 5px 7px; }
 .project-tree { --el-tree-node-hover-bg-color: var(--bg-hover); --el-tree-text-color: var(--fg-dim); background: transparent; font-size: 12px; }
 .project-tree :deep(.el-tree-node__content) { height: 30px; border-radius: 5px; padding-right: 3px; }
 .project-tree :deep(.el-tree-node__content:hover) { background: var(--bg-hover); }
@@ -554,6 +554,36 @@ async function createFile() {
 .empty-state { flex-direction: column; gap: 8px; color: var(--fg-muted); letter-spacing: .01em; }
 .empty-glyph { font-size: 22px; color: color-mix(in srgb, var(--accent) 45%, var(--fg-muted)); opacity: .8; }
 .tree-foot { border-top-color: color-mix(in srgb, var(--border) 72%, var(--bg2)); color: var(--fg-muted); letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.head-actions .icon-btn { margin-left: 0; }
+@container project-pane (max-width: 290px) {
+  .panel-head, .panel-title { gap: 4px; }
+  .panel-head { padding-inline: 6px; }
+  .panel-head h4 { white-space: nowrap; }
+  .file-count { max-width: 4em; overflow: hidden; }
+  .head-actions .icon-btn { width: 25px; padding-inline: 0; }
+  .tree-row { gap: 4px; }
+}
+@container project-pane (max-width: 260px) {
+  .head-glyph, .node-size { display: none; }
+  .head-actions .icon-btn { width: 23px; }
+}
+@container project-pane (max-width: 230px) {
+  .panel-head { flex-wrap: wrap; }
+  .panel-title { flex: 1 0 auto; }
+  .head-actions { flex: 1; justify-content: space-between; }
+  .selection-bar { flex-wrap: wrap; }
+  .selection-bar .el-button { padding-inline: 4px; }
+}
+@container project-pane (max-height: 230px) {
+  .panel-head { padding-block: 4px; }
+  .tree-filter { padding-block: 4px; }
+  .tree-foot { display: none; }
+  .empty-state { min-height: 0; padding: 8px; }
+}
+@container project-pane (max-height: 145px) {
+  .file-tree { overflow-y: auto; scrollbar-width: thin; }
+  .tree-scroll { flex: 1 0 48px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .icon-btn, .more-btn, .node-menu, .project-tree :deep(.el-tree-node__content) { transition: none; }
 }

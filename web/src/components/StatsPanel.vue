@@ -448,13 +448,13 @@ onMounted(() => {
       </div>
       <div class="head-controls">
         <template v-if="auth.isAdmin">
-          <el-radio-group v-model="mode" size="small">
+          <el-radio-group v-model="mode" class="scope-tabs" size="small" aria-label="统计范围">
             <el-radio-button value="global">全局</el-radio-button>
             <el-radio-button value="self">我的</el-radio-button>
             <el-radio-button value="user">用户</el-radio-button>
           </el-radio-group>
         </template>
-        <el-radio-group v-model="days" size="small" aria-label="统计时间范围">
+        <el-radio-group v-model="days" class="time-range" size="small" aria-label="统计时间范围">
           <el-radio-button :value="1">当天</el-radio-button>
           <el-radio-button :value="3">近 3 天</el-radio-button>
           <el-radio-button :value="7">近 7 天</el-radio-button>
@@ -826,6 +826,8 @@ onMounted(() => {
 .stats-panel {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
   gap: 16px;
   width: 100%;
   container: stats-overview / inline-size;
@@ -838,6 +840,8 @@ onMounted(() => {
 }
 .head-left {
   display: flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 10px;
@@ -857,6 +861,8 @@ onMounted(() => {
 }
 .head-controls {
   margin-left: auto;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -864,9 +870,11 @@ onMounted(() => {
 }
 .user-select {
   width: 180px;
+  max-width: 100%;
 }
 .user-filter {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 10px 14px;
@@ -969,7 +977,7 @@ onMounted(() => {
 .stat-token-total .stat-value { margin-top: 1px; font-size: clamp(22px, 5cqi, 28px); }
 .overview-breakdown { border-block-start: 1px solid var(--border); padding-block-start: 9px; }
 
-@container stats-overview (max-width: 270px) {
+@container stats-overview (max-width: 340px) {
   .stat-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stat-cards:not(.is-global) .stat-metrics > :last-child { grid-column: 1 / -1; }
 }
@@ -996,8 +1004,11 @@ onMounted(() => {
 .stat-charts {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-auto-rows: 400px;
+  grid-auto-rows: clamp(360px, 48vh, 400px);
   gap: 14px;
+}
+@container stats-overview (min-width: 600px) {
+  .stat-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container stats-overview (min-width: 860px) {
   .stat-charts {
@@ -1065,6 +1076,28 @@ onMounted(() => {
 .chart-empty { flex-direction: column; gap: 9px; }
 .empty-icon { width: 22px; height: 22px; flex: none; fill: none; stroke: var(--accent-secondary); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; opacity: .8; }
 .distribution-help { font-variant-numeric: tabular-nums; }
+@container stats-overview (max-width: 600px) {
+  .stats-head, .stats-body, .stat-charts { gap: 12px; }
+  .head-left { gap: 6px 10px; }
+  .stats-timezone { flex-basis: 100%; }
+  .head-controls { width: 100%; gap: 8px; }
+  .head-controls > .el-button { margin-left: auto; }
+  .head-controls:has(.scope-tabs) .time-range { flex-basis: 100%; order: 1; }
+  .time-range {
+    display: grid;
+    grid-template-columns: minmax(0, .8fr) repeat(2, minmax(0, 1fr)) repeat(2, minmax(0, 1.15fr));
+    flex: 1 1 265px;
+  }
+  .time-range :deep(.el-radio-button__inner) {
+    width: 100%;
+    padding: 6px 2px;
+    white-space: normal;
+    line-height: 1.25;
+  }
+  .stat-table :deep(.el-card__body) { padding: 0; }
+  .chart-card :deep(.el-card__header) { padding-inline: 12px; }
+  .chart-card :deep(.el-card__body) { padding: 10px; }
+}
 @media (forced-colors: active) {
   .scope-name, .user-filter { background: Canvas; }
 }

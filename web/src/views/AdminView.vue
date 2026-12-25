@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router';
 import { api, fmtBytes, fmtSeconds } from '../api.js';
 import { useUiStore } from '../stores/ui.js';
 import { formatTokens } from '../lib/projectUtils.js';
+import { useContentWidth } from '../lib/useContentWidth.js';
 import { Plus, UserFilled, Checked } from '@element-plus/icons-vue';
 
 const router = useRouter();
@@ -14,6 +15,17 @@ defineProps({ embedded: Boolean });
 
 const users = ref([]);
 const loading = ref(false);
+const page = ref(null);
+const contentWidth = useContentWidth(page);
+const compactUsers = computed(() => contentWidth.value < 1424);
+const actionWidth = computed(() => contentWidth.value < 520 ? 104 : contentWidth.value < 920 ? 190 : 380);
+const usageColumns = [
+  { label: '项目数', width: 80, align: 'right', value: row => row.projectCount ?? 0 },
+  { label: '空间', width: 110, value: row => fmtBytes(row.storageBytes ?? 0) },
+  { label: '今日编译（已用 / 总额）', width: 180, value: row => `${fmtSeconds(row.compileSecondsUsed ?? 0)} / ${fmtSeconds(row.compileSecondsQuota ?? -1)}` },
+  { label: 'AI 总 Token', width: 130, align: 'right', value: row => formatTokens(row.aiTotalTokens) },
+  { label: 'AI 请求', width: 90, align: 'right', value: row => row.aiRequests ?? 0 },
+];
 
 // 弹窗：'create' | 'quota' | 'resetPw' | null
 const modal = ref(null);
@@ -200,7 +212,7 @@ async function openDelete(u) {
 </script>
 
 <template>
-  <div class="admin-page">
+  <div ref="page" class="admin-page" :class="{ embedded }">
     <div class="header">
       <el-button v-if="!embedded" text @click="router.push('/')">← 返回</el-button>
       <div class="header-title">
@@ -226,55 +238,52 @@ async function openDelete(u) {
       v-loading="loading"
       :data="users"
       class="user-table"
+      :class="{ compact: compactUsers }"
       row-key="id"
       @selection-change="(rows) => (selected = rows)"
     >
       <el-table-column type="selection" width="42" />
-      <el-table-column prop="username" label="用户名" min-width="120">
+      <el-table-column prop="username" :label="compactUsers ? '用户与用量' : '用户名'" min-width="120">
         <template #default="{ row }">
           <span class="user-cell">
             <span class="user-cell-avatar" aria-hidden="true">{{ String(row.displayName || row.username || '?').slice(0, 1).toUpperCase() }}</span>
             <span class="mono">{{ row.username }}</span>
+            <span v-if="compactUsers && row.displayName" class="muted">{{ row.displayName }}</span>
           </span>
+          <template v-if="compactUsers">
+            <div class="user-tags">
+              <el-tag size="small" :type="row.role === 'admin' ? 'primary' : 'info'">{{ row.role === 'admin' ? '管理员' : '用户' }}</el-tag>
+              <el-tag size="small" :type="row.status === 'disabled' ? 'danger' : 'success'">{{ row.status === 'disabled' ? '禁用' : '正常' }}</el-tag>
+            </div>
+            <dl class="user-usage">
+              <div v-for="column in usageColumns" :key="column.label">
+                <dt class="muted">{{ column.label }}</dt><dd>{{ column.value(row) }}</dd>
+              </div>
+            </dl>
+          </template>
         </template>
       </el-table-column>
-      <el-table-column prop="displayName" label="昵称" min-width="120" />
-      <el-table-column label="角色" width="90">
+      <el-table-column v-if="!compactUsers" prop="displayName" label="昵称" min-width="120" />
+      <el-table-column v-if="!compactUsers" label="角色" width="90">
         <template #default="{ row }">
           <el-tag size="small" :type="row.role === 'admin' ? 'primary' : 'info'">
             {{ row.role === 'admin' ? '管理员' : '用户' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="状态" width="80">
+      <el-table-column v-if="!compactUsers" label="状态" width="80">
         <template #default="{ row }">
           <el-tag size="small" :type="row.status === 'disabled' ? 'danger' : 'success'">
             {{ row.status === 'disabled' ? '禁用' : '正常' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="项目数" width="80" align="right">
-        <template #default="{ row }">{{ row.projectCount ?? 0 }}</template>
-      </el-table-column>
-      <el-table-column label="空间" width="110">
-        <template #default="{ row }">
-          <span class="muted">{{ fmtBytes(row.storageBytes ?? 0) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="今日编译（已用 / 总额）" width="180">
-        <template #default="{ row }">
-          <span class="muted">{{ fmtSeconds(row.compileSecondsUsed ?? 0) }} / {{ fmtSeconds(row.compileSecondsQuota ?? -1) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="AI 总 Token" width="130" align="right">
-        <template #default="{ row }">
-          <span class="muted account-token-count">{{ formatTokens(row.aiTotalTokens) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="AI 请求" width="90" align="right">
-        <template #default="{ row }">{{ row.aiRequests ?? 0 }}</template>
-      </el-table-column>
-      <el-table-column label="操作" width="380">
+      <template v-if="!compactUsers">
+        <el-table-column v-for="column in usageColumns" :key="column.label" :label="column.label" :width="column.width" :align="column.align">
+          <template #default="{ row }"><span class="muted account-token-count">{{ column.value(row) }}</span></template>
+        </el-table-column>
+      </template>
+      <el-table-column label="操作" :width="actionWidth" class-name="user-actions">
         <template #default="{ row }">
           <el-button link type="primary" size="small" :disabled="busy" @click="openQuota(row)">编辑配额</el-button>
           <el-button link type="primary" size="small" :disabled="busy" @click="openResetPw(row)">重置密码</el-button>
@@ -368,16 +377,30 @@ async function openDelete(u) {
 <style scoped>
 .account-token-count { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .admin-page {
+  container: admin / inline-size;
   height: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   padding: 24px clamp(16px, 3vw, 40px);
   background: transparent;
   overflow: auto;
 }
+.admin-page.embedded {
+  width: 100%;
+  max-width: 1600px;
+  margin-inline: auto;
+  padding: 0;
+  height: auto;
+  min-height: 100%;
+  flex: none;
+  overflow: visible;
+}
 .header {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
+  flex-wrap: wrap;
   gap: 14px;
   margin-bottom: 18px;
 }
@@ -412,7 +435,8 @@ async function openDelete(u) {
   color: var(--fg-dim);
 }
 .user-table {
-  flex: 1;
+  flex: 1 0 auto;
+  min-width: 0;
   --el-table-border-color: var(--border);
   --el-table-header-text-color: var(--fg-dim);
   --el-table-row-hover-bg-color: var(--bg-hover);
@@ -439,6 +463,8 @@ async function openDelete(u) {
 }
 .batch-bar {
   display: flex;
+  flex-shrink: 0;
+  margin-bottom: 12px;
   align-items: center;
   gap: 10px;
   padding: 10px 14px;
@@ -477,6 +503,25 @@ async function openDelete(u) {
 .header-icon { font-size: 22px; color: var(--accent); opacity: .85; }
 .batch-bar { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 20%, transparent); animation: batch-in var(--motion-surface) var(--ease-standard); }
 .batch-icon { font-size: 15px; color: var(--accent); flex: none; }
+.batch-bar .el-button { margin: 0; }
+.user-table :deep(td.user-actions .cell) { display: flex; flex-wrap: wrap; gap: 6px 9px; }
+.user-table :deep(td.user-actions .el-button) { margin: 0; }
+.user-table .user-cell { max-width: 100%; overflow-wrap: anywhere; }
+.user-table.compact .user-cell { flex-wrap: wrap; }
+.user-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-block: 6px 10px; }
+.user-usage { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; font-size: 12px; }
+.user-usage dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+@container admin (max-width: 680px) {
+  .header { gap: 8px; padding-bottom: 14px; margin-bottom: 16px; }
+  .header h2 { font-size: 22px; }
+  .batch-bar { gap: 8px; padding: 10px; }
+  .user-table :deep(.cell) { padding-inline: 7px; }
+  .user-table :deep(td.user-actions .cell) { align-items: flex-start; }
+}
+@media (max-height: 700px) {
+  .admin-page:not(.embedded) { padding-block: 16px; }
+  .header { padding-bottom: 12px; margin-bottom: 14px; }
+}
 @keyframes batch-in { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }
 .user-cell { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
 .user-cell-avatar { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 14%, var(--border)); color: var(--accent-hover); font-size: 11px; font-weight: 650; }

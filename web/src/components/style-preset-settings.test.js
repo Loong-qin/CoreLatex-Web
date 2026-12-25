@@ -128,6 +128,13 @@ describe('系统设置 · 公共风格预设', () => {
 });
 
 describe('设置 · 个人风格引导', () => {
+  it('opens the editor outside the settings pane so it can use the full viewport', async () => {
+    await mount();
+    await click('新建风格');
+    expect(dialog()).toBeTruthy();
+    expect(host.contains(dialog())).toBe(false);
+  });
+
   it('shows the editable image style draft from a reference and saves only edited content', async () => {
     await mount();
     await click('图像风格');

@@ -159,7 +159,7 @@ async function decide(action) {
     <span>已删除 {{ store.recentDeletions.length }} 个文件</span>
     <el-button text size="small" :disabled="busy" @click="open(store.recentDeletions[0])">查看并恢复</el-button>
   </div>
-  <el-dialog :model-value="active && !!selected" :title="selected?.deleted ? '恢复已删文件' : '审核文件' + operation"
+  <el-dialog class="editor-file-review" :model-value="active && !!selected" :title="selected?.deleted ? '恢复已删文件' : '审核文件' + operation"
     :width="selected?.kind === 'replace' ? 'min(1160px, calc(100vw - 24px))' : 'min(940px, calc(100vw - 24px))'"
     align-center append-to-body destroy-on-close :close-on-click-modal="false"
     :show-close="!submitting" :close-on-press-escape="!submitting" @update:model-value="!$event && close()">
@@ -234,6 +234,20 @@ async function decide(action) {
 </template>
 
 <style scoped>
+:global(.el-dialog.editor-file-review) {
+  display: flex;
+  flex-direction: column;
+  margin: auto;
+  max-height: calc(100dvh - 24px);
+}
+:global(.editor-file-review > .el-dialog__body) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+.review-list, .review-detail, .snapshots figure { min-width: 0; }
+.review-list button { overflow-wrap: anywhere; }
 .deletion-history, .review-actions, .review-check { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .deletion-history { padding: 3px 12px; flex: none; border-bottom: 1px solid var(--border); background: var(--bg2); font-size: 12px; }
 .file-review { display: flex; gap: 16px; max-height: 62dvh; overflow: auto; overflow-wrap: anywhere; color: var(--fg); }
@@ -254,7 +268,7 @@ async function decide(action) {
 .binary-preview, .deletion-text { border-radius: 6px; border: 1px solid var(--border); overflow: auto; }
 .binary-preview { height: clamp(200px, 40dvh, 520px); }
 .deletion-text { max-height: 34dvh; padding: 10px; margin: 0; white-space: pre-wrap; tab-size: 4; font: 12px/1.65 var(--mono); background: var(--danger-soft); }
-.review-actions { justify-content: flex-end; }
+.review-actions { width: 100%; min-width: 0; justify-content: flex-end; }
 .review-actions .el-button { margin-left: 0; }
 .review-check { margin-right: auto; cursor: pointer; font-size: 13px; }
 .review-check input { accent-color: var(--accent); }
@@ -265,5 +279,14 @@ async function decide(action) {
   .review-detail { flex: 1 0 auto; }
   .snapshots.compare { grid-template-columns: minmax(0, 1fr); }
   .review-check { width: 100%; }
+}
+@media (max-width: 520px), (max-height: 520px) {
+  :global(.el-dialog.editor-file-review) { --el-dialog-padding-primary: 12px; }
+  :global(.editor-file-review > .el-dialog__header) { padding-bottom: 8px; }
+  :global(.editor-file-review > .el-dialog__body) { padding-block: 8px; }
+  :global(.editor-file-review > .el-dialog__footer) { padding-top: 8px; }
+  .review-actions { gap: 6px; }
+  .review-actions .el-button { padding-inline: 8px; }
+  .review-check { flex-wrap: nowrap; text-align: left; }
 }
 </style>

@@ -17,8 +17,8 @@
       @keydown.enter="gotoLine"
     />
     <span class="sb-item word-count"><el-icon class="sb-icon" aria-hidden="true"><EditPen /></el-icon>{{ words }} 词</span>
-    <button class="sb-btn" title="定位到 PDF 对应位置" @click="emit('synctex-forward')">
-      <el-icon class="sb-icon" aria-hidden="true"><Aim /></el-icon>定位 PDF
+    <button class="sb-btn" title="定位到 PDF 对应位置" aria-label="定位 PDF" @click="emit('synctex-forward')">
+      <el-icon class="sb-icon" aria-hidden="true"><Aim /></el-icon><span>定位 PDF</span>
     </button>
   </div>
 </template>
@@ -88,7 +88,7 @@ watch(() => editorRuntime.view, () => setTimeout(countWords, 0));
   flex-shrink: 1;
 }
 .grow { flex: 1; min-width: 0; }
-.goto {
+.status-bar .goto {
   width: 58px;
   min-width: 0;
   flex-shrink: 0;
@@ -107,12 +107,6 @@ watch(() => editorRuntime.view, () => setTimeout(countWords, 0));
   font-size: 11px;
   border-radius: 4px;
 }
-@container (max-width: 420px) {
-  .section { display: none; }
-}
-@container (max-width: 300px) {
-  .word-count { display: none; }
-}
 
 /* Visual refinement: quiet iconography and tactile controls. */
 .status-bar { background: var(--glass-inset); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--surface-raised) 60%, transparent); font-variant-numeric: tabular-nums; }
@@ -120,7 +114,22 @@ watch(() => editorRuntime.view, () => setTimeout(countWords, 0));
 .sb-icon { font-size: 12px; opacity: .7; }
 .sb-btn { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 9px; transition: background-color var(--motion-hover) var(--ease-standard), color var(--motion-hover) var(--ease-standard); }
 .sb-btn:hover { background: var(--accent-soft); color: var(--accent-hover); }
-.goto { border-radius: 6px; transition: background-color var(--motion-hover) var(--ease-standard), border-color var(--motion-hover) var(--ease-standard); }
-.goto:hover { background: var(--surface-raised); border-color: var(--border); }
-.goto:focus-visible { background: var(--surface-raised); border-color: var(--accent); }
+.status-bar .goto { border-radius: 6px; transition: background-color var(--motion-hover) var(--ease-standard), border-color var(--motion-hover) var(--ease-standard); }
+.status-bar .goto:hover { background: var(--surface-raised); border-color: var(--border); }
+.status-bar .goto:focus-visible { background: var(--surface-raised); border-color: var(--accent); }
+
+@container (max-width: 440px) {
+  .section { display: none; }
+}
+@container (max-width: 350px) {
+  .word-count { display: none; }
+}
+@container (max-width: 285px) {
+  .sb-btn span { display: none; }
+  .sb-btn { padding-inline: 6px; }
+  .sb-btn .sb-icon { font-size: 16px; }
+}
+@media (pointer: coarse) {
+  .status-bar { height: 42px; }
+}
 </style>

@@ -148,6 +148,8 @@ export function sidePanesFromDrag(which, pointerPct, current = {}, mins = {}) {
   let mid = Number(current.mid);
   if (!Number.isFinite(top) || top < topMin) top = topMin;
   if (!Number.isFinite(mid) || mid < midMin) mid = midMin;
+  // The saved tree ratio may have been chosen in a much taller window.
+  top = Math.min(top, 100 - midMin - outlineMin);
   // 历史持久化的脏数据可能让大纲低于最小值：从工作空间回扣补齐
   if (top + mid > 100 - outlineMin) mid = Math.max(midMin, 100 - outlineMin - top);
 

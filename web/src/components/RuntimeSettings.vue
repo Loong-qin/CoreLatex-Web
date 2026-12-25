@@ -248,7 +248,7 @@ onBeforeUnmount(() => { disposed = true; ++requestId; clearTimeout(refreshTimer)
 </template>
 
 <style scoped>
-.runtime-settings { max-width: 940px; color: var(--fg); }
+.runtime-settings { max-width: 940px; color: var(--fg); overflow-wrap: anywhere; }
 .heading, .section-title { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
 h2 { font-size: 23px; font-weight: 600; margin: 0 0 8px; letter-spacing: -.5px; }
 h3 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
@@ -257,12 +257,13 @@ h3 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
 .runtime-section:last-child { border-bottom: 0; }
 .version-row, .job-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 12px 0; }
 .version-info { flex: 1; min-width: 0; }
+.version-row:has(.existing-install[open]) { align-items: flex-start; }
 .existing-install { margin-top: 8px; max-width: 650px; }
 .existing-install summary { font-size: 11px; color: var(--fg-dim); cursor: pointer; width: fit-content; }
 .existing-install .hint { margin: 12px 0 9px; }
 .runtime-path-form label { display: block; font-size: 11px; color: var(--fg-dim); margin-bottom: 6px; }
 .runtime-path-form > div { display: flex; gap: 7px; flex-wrap: wrap; }
-.runtime-path-form input { flex: 1; min-width: 140px; font-family: monospace; }
+.runtime-path-form input { flex: 1 1 200px; font-family: monospace; }
 .version-row + .version-row, .job-row + .job-row { border-top: 1px solid var(--border); }
 .version-row strong, .job-row strong { font-size: 13px; font-weight: 500; }
 small { display: block; color: var(--fg-dim); margin-top: 5px; line-height: 1.6; overflow-wrap: anywhere; }
@@ -270,10 +271,9 @@ small { display: block; color: var(--fg-dim); margin-top: 5px; line-height: 1.6;
 .error { color: var(--danger, #b83c40); }
 .notice { padding: 12px 14px; background: var(--bg3); border-radius: 7px; font-size: 13px; overflow-wrap: anywhere; }
 .badge { padding: 3px 7px; margin-left: 9px; font-size: 11px; border-radius: 5px; background: var(--bg3); color: var(--fg-dim); white-space: nowrap; }
-.package-form { display: flex; gap: 8px; flex-wrap: wrap; }
-.package-form input { flex: 1; min-width: 160px; }
-input, select, textarea { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--fg); padding: 9px 11px; font: inherit; font-size: 12px; }
-.mirror-form { display: grid; gap: 8px; max-width: 750px; }
+.package-form { display: grid; grid-template-columns: min(35%, 220px) minmax(0, 1fr) auto; gap: 8px; }
+input, select, textarea { min-width: 0; max-width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--fg); padding: 9px 11px; font: inherit; font-size: 12px; }
+.mirror-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; max-width: 750px; }
 .mirror-form label { margin-top: 4px; font-size: 12px; color: var(--fg-dim); }
 .mirror-form textarea { width: 100%; resize: vertical; line-height: 1.6; font-family: monospace; }
 .mirror-form button { margin-top: 4px; }
@@ -282,12 +282,24 @@ input, select, textarea { background: var(--bg); border: 1px solid var(--border)
 .job-details summary { color: var(--fg-dim); cursor: pointer; font-size: 11px; }
 button { font-size: 12px; border-radius: 6px; padding: 8px 12px; flex: none; }
 .secondary { background: var(--bg); border: 1px solid var(--border); color: var(--fg); }
-.font-search { display: flex; align-items: center; gap: 12px; }
-.font-search input { flex: 1; min-width: 0; }.font-search span { font-size: 11px; color: var(--fg-dim); white-space: nowrap; }
+.font-search { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.font-search input { flex: 1 1 140px; }
+.font-search span { font-size: 11px; color: var(--fg-dim); white-space: nowrap; }
 .font-list { display: flex; flex-wrap: wrap; align-content: start; gap: 7px; max-height: 190px; overflow: auto; padding: 15px 0; }
 .font-list > span { font-size: 12px; padding: 5px 8px; border-radius: 4px; background: var(--bg3); overflow-wrap: anywhere; }
 .empty { font-size: 12px; color: var(--fg-dim); margin: 10px 0; }
-@media(max-width: 600px) { .package-form input { flex-basis: 100%; }.section-title { flex-wrap: wrap; gap: 0; }.font-search { margin-top: 12px; } }
+@container settings-content (max-width: 500px) {
+  .heading, .version-row, .job-row { gap: 10px; }
+  .heading h2 { font-size: 18px; }
+  .runtime-section { padding-block: 18px; }
+  .package-form { grid-template-columns: minmax(0, 1fr) auto; }
+  .package-form select { grid-column: 1 / -1; }
+  .section-title { flex-wrap: wrap; gap: 0; }
+  .font-search { margin-top: 12px; }
+}
+@container settings-content (max-width: 300px) {
+  .package-form { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* Visual refinement layer: iconified sections, semantic notices, pill badges. */
 .section-icon { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }

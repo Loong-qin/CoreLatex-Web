@@ -19,7 +19,7 @@ const emit = defineEmits(['toggle-memory', 'reset', 'close']);
       <path d="M18.6 15.6l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" />
     </svg>
     <strong>CoreAgent</strong>
-    <span class="agent-presence" :class="{ busy }" role="status">{{ presenceText }}</span>
+    <span class="agent-presence" :class="{ busy }" role="status" :title="presenceText"><span>{{ presenceText }}</span></span>
     <button
       v-if="showMemory"
       type="button"
@@ -91,5 +91,22 @@ const emit = defineEmits(['toggle-memory', 'reset', 'close']);
   text-align: center;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
+}
+.agent-presence { min-width: 6px; }
+.agent-presence::before { flex: none; }
+.agent-presence span { overflow: hidden; text-overflow: ellipsis; }
+.agent-heading strong { flex: none; }
+@container agent-panel (max-width: 270px) {
+  .agent-heading { padding-inline: 8px; gap: 3px; }
+  .agent-presence { margin-right: 0; }
+  .agent-mark { display: none; }
+}
+@container agent-panel (max-width: 210px) {
+  .agent-heading { padding-inline: 4px; gap: 2px; }
+  .agent-presence span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+}
+@container agent-panel (max-width: 180px) {
+  .agent-heading strong { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+  .agent-mark { display: block; }
 }
 </style>

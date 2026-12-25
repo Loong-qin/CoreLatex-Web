@@ -46,7 +46,7 @@
       </ul>
     </template>
 
-    <el-dialog v-model="editorOpen" :title="editorTitle" width="min(680px, 94vw)" top="max(20px, 8vh)"
+    <el-dialog v-model="editorOpen" append-to-body :title="editorTitle" width="min(680px, 94vw)"
       :close-on-click-modal="false" :close-on-press-escape="canCloseEditor" :show-close="canCloseEditor" destroy-on-close>
       <div v-if="importing && !importedFilename" class="style-import">
         <fieldset :disabled="!!busy">
@@ -72,7 +72,7 @@
           <el-input id="style-preset-name" v-model="draft.name" :maxlength="100" />
         </el-form-item>
         <el-form-item label="风格指南" for="style-preset-instructions">
-          <el-input id="style-preset-instructions" v-model="draft.instructions" type="textarea" :rows="10"
+          <el-input id="style-preset-instructions" v-model="draft.instructions" class="style-guide" type="textarea" :rows="10"
             :maxlength="8000" placeholder="写下 CoreAgent 生成此类内容时应遵循的规则。" />
         </el-form-item>
       </el-form>
@@ -334,4 +334,19 @@ h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
 .import-modes input { margin: 0; accent-color: var(--accent); }
 .style-import .el-button { margin-bottom: 12px; }
 .style-dialog-actions { justify-content: flex-end; }
+@container settings-content (max-width: 480px) {
+  .style-toolbar { gap: 10px; }
+  .style-categories, .style-toolbar .style-actions { width: 100%; }
+  .style-categories button { flex: 1; padding-inline: 4px; }
+  .style-toolbar .el-button { flex: 1; }
+  .style-row { gap: 8px; }
+  .style-info { flex-basis: 130px; gap: 5px 8px; }
+  .style-row .style-actions { margin-left: auto; }
+}
+@media (max-width: 420px) {
+  .style-dialog-actions .el-button { flex: 1 0 auto; padding-inline: 9px; }
+}
+@media (max-height: 600px) {
+  .style-guide :deep(.el-textarea__inner) { height: max(96px, 30dvh); }
+}
 </style>

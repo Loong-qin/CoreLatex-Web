@@ -892,21 +892,25 @@ defineExpose({ jumpToPdf, scrollToContentPt, posPtOf, contentHeightPt });
         </button>
       </div>
       <div class="flex gap8 nav">
-        <button class="ghost small" :disabled="!hasPdf || pageNum <= 1" aria-label="上一页" @click="setPage(pageNum - 1)">‹</button>
-        <span class="pager">
-          <input
-            ref="pageInputEl"
-            v-model="pageInput"
-            class="page-input" aria-label="PDF 页码" inputmode="numeric"
-            :disabled="!hasPdf"
-            @keyup.enter="commitPageInput"
-            @blur="commitPageInput"
-          />/{{ totalPages || '-' }}
-        </span>
-        <button class="ghost small" :disabled="!hasPdf || pageNum >= totalPages" aria-label="下一页" @click="setPage(pageNum + 1)">›</button>
-        <button class="ghost small" :disabled="!hasPdf" aria-label="缩小 PDF" @click="zoomOut">−</button>
-        <span class="pct">{{ zoomPct }}%</span>
-        <button class="ghost small" :disabled="!hasPdf" aria-label="放大 PDF" @click="zoomIn">+</button>
+        <div class="flex stepper" role="group" aria-label="页码">
+          <button class="ghost small" :disabled="!hasPdf || pageNum <= 1" aria-label="上一页" @click="setPage(pageNum - 1)">‹</button>
+          <span class="pager">
+            <input
+              ref="pageInputEl"
+              v-model="pageInput"
+              class="page-input" aria-label="PDF 页码" inputmode="numeric"
+              :disabled="!hasPdf"
+              @keyup.enter="commitPageInput"
+              @blur="commitPageInput"
+            />/{{ totalPages || '-' }}
+          </span>
+          <button class="ghost small" :disabled="!hasPdf || pageNum >= totalPages" aria-label="下一页" @click="setPage(pageNum + 1)">›</button>
+        </div>
+        <div class="flex stepper" role="group" aria-label="缩放">
+          <button class="ghost small" :disabled="!hasPdf" aria-label="缩小 PDF" @click="zoomOut">−</button>
+          <span class="pct">{{ zoomPct }}%</span>
+          <button class="ghost small" :disabled="!hasPdf" aria-label="放大 PDF" @click="zoomIn">+</button>
+        </div>
         <div class="seg" role="group" aria-label="缩放模式">
           <button :class="{ on: scaleMode === 'fit-width' }" :disabled="!hasPdf" @click="scaleMode = 'fit-width'">适应宽度</button>
           <button :class="{ on: scaleMode === 'fit-page' }" :disabled="!hasPdf" @click="scaleMode = 'fit-page'">适应页</button>
@@ -988,6 +992,10 @@ defineExpose({ jumpToPdf, scrollToContentPt, posPtOf, contentHeightPt });
 
 <style scoped>
 .pdf-panel {
+  container: pdf-panel / size;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -1010,20 +1018,22 @@ defineExpose({ jumpToPdf, scrollToContentPt, posPtOf, contentHeightPt });
   border-bottom: 1px solid var(--border);
 }
 .toolbar .small { padding: 3px 8px; white-space: nowrap; }
-.nav { flex-wrap: wrap; row-gap: 4px; }
+.nav { flex-wrap: wrap; row-gap: 4px; max-width: 100%; min-width: 0; }
+.stepper { gap: 2px; }
+.stepper .small { min-width: 24px; padding-inline: 4px; }
 .engine {
   padding: 3px 6px;
   font-size: 12px;
   background: transparent;
   border-color: transparent;
 }
-.toolbar > .flex:first-child { flex-wrap: wrap; }
+.toolbar > .flex:first-child { min-width: 0; flex-wrap: wrap; row-gap: 4px; }
 .runtime-error { padding: 5px 10px; font-size: 11px; color: var(--fg-dim); border-bottom: 1px solid var(--border); }
 .tex-version { max-width: 190px; }
 .icon { display: inline-flex; align-items: center; gap: 4px; }
 .nav { flex: none; }
 .pager { font-size: 12px; color: var(--fg-dim); white-space: nowrap; }
-.page-input {
+.pager input.page-input {
   width: 36px;
   padding: 2px 4px;
   font-size: 12px;
@@ -1136,6 +1146,7 @@ button.active {
 
 .pdf-scroll {
   flex: 1;
+  min-height: min(160px, 35cqh);
   overflow: auto;
   display: flex;
   flex-direction: column;
@@ -1229,6 +1240,34 @@ button.active {
 .placeholder { letter-spacing: .01em; }
 .page-wrap { box-shadow: 0 1px 3px rgba(20, 35, 27, 0.07), 0 8px 26px rgba(20, 35, 27, 0.10), 0 0 0 1px rgba(20, 35, 27, 0.05); }
 .highlight { background: color-mix(in srgb, var(--accent) 32%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
+@container pdf-panel (max-width: 490px) {
+  .toolbar { padding-inline: 6px; }
+  .nav { width: 100%; justify-content: space-evenly; column-gap: 4px; }
+  .seg button { padding-inline: 6px; }
+  .issues-body { max-height: min(26cqh, 140px); }
+}
+@container pdf-panel (min-width: 250px) and (max-width: 450px) {
+  .nav { display: grid; grid-template-columns: max-content max-content; justify-items: center; }
+}
+@container pdf-panel (max-height: 420px) {
+  .toolbar { max-height: max(80px, 38cqh); overflow-y: auto; scrollbar-width: thin; }
+  .issues-body { max-height: 22cqh; }
+}
+@container pdf-panel (max-width: 460px) {
+  .toolbar > .flex:first-child {
+    display: grid;
+    grid-template-columns: auto repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    width: 100%;
+  }
+  .toolbar .primary { grid-row: span 2; align-self: stretch; }
+  .toolbar .engine { min-width: 0; width: 100%; padding-inline: 2px; }
+  .toolbar .icon { justify-content: center; }
+  .issues-head { flex-wrap: wrap; gap: 4px; }
+  .issue { flex-wrap: wrap; align-items: flex-start; white-space: normal; }
+  .issue .loc { flex: 1 1 40%; overflow-wrap: anywhere; }
+  .issue .msg { order: 1; flex-basis: 100%; overflow-wrap: anywhere; }
+}
 @media (prefers-reduced-motion: reduce) {
   .engine, .page-input, .seg button, .issues-head, .issue, .ai-fix { transition: none; }
 }

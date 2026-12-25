@@ -48,7 +48,7 @@
       </article>
     </div>
 
-    <el-dialog v-model="snapshotOpen" title="手动创建快照" width="420px">
+    <el-dialog v-model="snapshotOpen" title="手动创建快照" width="420px" append-to-body>
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="版本说明">
           <el-input v-model="snapshotMsg" placeholder="例如：完成第二章初稿" @keyup.enter="createSnapshot" />
@@ -60,7 +60,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog :model-value="!!restoreTarget" title="恢复此版本" width="420px" @update:model-value="restoreTarget = null">
+    <el-dialog :model-value="!!restoreTarget" title="恢复此版本" width="420px" append-to-body @update:model-value="restoreTarget = null">
       <p class="muted" style="margin: 0">
         将项目文件恢复到 v{{ restoreTarget?.seq || restoreTarget?.id }}（{{ restoreTarget?.message || '无说明' }}）。
         恢复前会自动保存当前内容为安全快照，再恢复到所选版本。确定继续吗？
@@ -71,7 +71,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog :model-value="!!diffView" :title="diffTitle" width="min(800px, 94vw)" @update:model-value="closeDiff">
+    <DiffDialog :model-value="!!diffView" :title="diffTitle" width="min(800px, 94vw)" @update:model-value="closeDiff">
       <template v-if="diffView">
         <p class="diff-note muted">相对上一快照的更改；首次快照展示初始文件内容。</p>
         <div v-if="diffView.loading" class="diff-state muted" role="status">正在加载文件差异…</div>
@@ -90,12 +90,13 @@
         </div>
       </template>
       <template #footer><el-button @click="closeDiff">关闭</el-button></template>
-    </el-dialog>
+    </DiffDialog>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch, onBeforeUnmount } from 'vue';
+import DiffDialog from './DiffDialog.vue';
+import { ref, computed, watch, onBeforeUnmount, onDeactivated } from 'vue';
 import { Camera, Refresh } from '@element-plus/icons-vue';
 import { api, timeAgo } from '../../api.js';
 import { useEditorStore } from '../../stores/editor.js';
@@ -274,6 +275,10 @@ watch([() => store.projectId, () => store.projectVersion], () => {
 }, { immediate: true });
 // 编译成功自动快照后刷新；已有版本内容不可变，可以保留其详情缓存。
 watch(() => store.versionsStamp, () => loadVersions());
+onDeactivated(() => {
+  snapshotOpen.value = false;
+  restoreTarget.value = null;
+});
 onBeforeUnmount(() => {
   active = false;
   resetView();
@@ -318,8 +323,8 @@ onBeforeUnmount(() => {
 .diff-file { margin-bottom: 14px; }
 .diff-path { font-size: 12px; color: var(--blue); margin-bottom: 6px; overflow-wrap: anywhere; }
 .binary-note { padding: 12px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
-.diff-body { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 0; font-size: 12px; line-height: 1.5; max-height: 50vh; overflow: auto; }
-.diff-body pre { margin: 0; padding: 0 10px; white-space: pre; font: inherit; min-width: max-content; }
+.diff-body { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 0; font-size: 12px; line-height: 1.5; }
+.diff-body pre { margin: 0; padding: 0 10px; font: inherit; }
 .diff-add { background: rgba(38, 162, 105, 0.18); color: var(--accent); }
 .diff-del { background: rgba(229, 83, 75, 0.15); color: var(--danger); }
 .diff-hunk, .diff-meta { color: var(--blue); }
@@ -356,6 +361,11 @@ onBeforeUnmount(() => {
 .diff-del { background: var(--danger-soft); color: color-mix(in srgb, var(--danger) 82%, var(--fg)); }
 .diff-hunk { background: color-mix(in srgb, var(--accent-soft) 65%, transparent); }
 .diff-meta { color: var(--fg-muted); }
+@container (max-width: 360px) {
+  .versions-panel { padding: 8px; }
+  .v-line2 { flex-wrap: wrap; gap: 3px 7px; overflow-wrap: anywhere; }
+  .version-file { gap: 4px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .version-item, .version-summary, .v-chevron, .v-menu, .version-file, .file-view { transition: none; }
 }

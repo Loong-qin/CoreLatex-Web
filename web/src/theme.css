@@ -384,6 +384,43 @@ input:not(.el-input__inner):not(.el-select__input):focus-visible, textarea:not(.
 .el-dialog__body { overflow-wrap: anywhere; padding-top: 22px; }
 .el-dialog__footer { padding-top: 18px; border-top: 1px solid var(--border); }
 .el-card { --el-card-border-radius: var(--radius-lg); border-color: var(--glass-edge); background: var(--glass-g1-bg); box-shadow: var(--glass-shadow); -webkit-backdrop-filter: var(--glass-g1-filter); backdrop-filter: var(--glass-g1-filter); }
+
+/* Keep dialog actions reachable even on a short laptop display or zoomed UI.
+   Centered editor review dialogs provide their own two-pane scrolling. */
+.el-dialog:not(.is-align-center, .is-fullscreen, .diff-dialog) {
+  --dialog-gutter: clamp(10px, 5dvh, 54px);
+  display: flex;
+  flex-direction: column;
+  margin-block: var(--dialog-gutter);
+  max-height: calc(100dvh - 2 * var(--dialog-gutter));
+}
+.el-dialog:not(.is-align-center, .is-fullscreen, .diff-dialog) > .el-dialog__body {
+  min-height: 0;
+  overflow: auto;
+  scroll-padding-block: 12px;
+  scrollbar-width: thin;
+}
+.el-dialog__header { overflow-wrap: anywhere; }
+.el-dialog:not(.is-align-center, .is-fullscreen, .diff-dialog) > .el-dialog__header > .el-dialog__title {
+  display: block;
+  max-height: min(3lh, 22dvh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.el-dialog__header, .el-dialog__footer { flex: none; }
+.el-dialog__footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; row-gap: 8px; }
+.el-dialog__body .el-form-item__content { min-width: 0; }
+.el-dialog__body .el-input-number { max-width: 100%; }
+.el-popper.el-select__popper, .el-select-dropdown { max-width: calc(100vw - 16px); }
+.el-message-box { max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; }
+.el-message-box__message { overflow-wrap: anywhere; }
+@media (max-height: 650px), (max-width: 520px) {
+  .el-dialog { --el-dialog-padding-primary: 14px; }
+  .el-select-dropdown .el-select-dropdown__wrap { max-height: min(274px, max(90px, 50dvh - 42px)); }
+  .el-dialog__header { padding-bottom: 12px; }
+  .el-dialog__body, .el-dialog__footer { padding-top: 12px; }
+}
+
 /* Nested sections share their parent's material instead of blurring it again. */
 .el-card .el-card, .settings-main .el-card { background: var(--glass-inset); box-shadow: var(--glass-highlight); -webkit-backdrop-filter: none; backdrop-filter: none; }
 .context-menu, .modal, .toast, .el-dialog, .el-message-box, .el-popper.is-light, .el-notification {
@@ -421,7 +458,6 @@ input:not(.el-input__inner):not(.el-select__input):focus-visible, textarea:not(.
 
 @media (max-width: 640px) {
   .modal { padding: 20px; }
-  .el-dialog { margin-top: 7dvh; --el-dialog-padding-primary: 18px; }
   .el-table .el-table__cell { padding: 11px 0; }
   .toast-wrap { top: 12px; right: 12px; }
 }

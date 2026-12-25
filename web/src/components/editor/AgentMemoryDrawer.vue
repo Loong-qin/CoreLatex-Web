@@ -249,7 +249,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown));
   flex-direction: column;
   background: var(--bg2);
   border-top: 1px solid var(--border);
-  overflow: hidden;
+  overflow: auto;
+  scrollbar-width: thin;
 }
 .memory-head {
   flex: none;
@@ -393,7 +394,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown));
 .memory-btn.primary { border-color: var(--accent); background: var(--accent); color: #fff; }
 .memory-btn:disabled { opacity: .45; cursor: not-allowed; }
 
-.memory-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; }
+.memory-body { flex: 1; min-height: min(96px, 25cqh); overflow-y: auto; padding: 10px 12px; }
 .memory-empty { padding: 28px 10px; text-align: center; font-size: 12px; color: var(--fg-dim); line-height: 1.65; }
 .memory-empty-hint { margin-top: 6px; font-size: 11.5px; color: var(--fg-muted); }
 .memory-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -404,7 +405,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown));
   background: var(--bg);
 }
 .memory-card.pinned { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
-.memory-card-head { display: flex; align-items: center; gap: 5px; margin-bottom: 4px; }
+.memory-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 4px; }
 .memory-id-badge {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 10px;
@@ -447,4 +448,16 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown));
 .memory-icon-btn.danger:hover { background: var(--danger-soft); color: var(--danger); }
 .memory-card-title { font-size: 12.5px; font-weight: 600; color: var(--fg); margin-bottom: 3px; overflow-wrap: anywhere; }
 .memory-card-content { margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--fg-dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+@container agent-panel (max-width: 260px) {
+  .memory-head, .memory-form-row, .memory-form-actions { flex-wrap: wrap; }
+  .memory-head, .memory-body, .memory-filters, .memory-form { padding: 7px; }
+  .memory-head-actions { margin-left: auto; }
+  .memory-sub { display: none; }
+  .memory-card { padding: 7px; }
+}
+@container agent-panel (max-height: 520px) {
+  .memory-drawer { top: 35px; }
+  .memory-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+  .memory-tab { flex: none; }
+}
 </style>

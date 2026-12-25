@@ -129,6 +129,11 @@ defineExpose({ jumpToPdf, getPdfPanel: () => pdfPanelRef.value });
 .width-splitter { transition: background-color var(--motion-hover) var(--ease-standard); }
 .width-splitter:hover, .width-splitter:active, .width-splitter:focus-visible { background: color-mix(in srgb, var(--accent) 62%, transparent); }
 .drawer-body { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--fg-muted) 38%, transparent) transparent; }
+@media (max-height: 650px) {
+  .drawer-overlay { inset-block: 6px; }
+  .drawer-head { min-height: 36px; }
+  .head-tab { padding-block: 8px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .head-tab, .head-tab .head-icon, .close, .width-splitter { transition: none; }
 }

@@ -333,13 +333,17 @@ watch(() => props.active, (active) => {
 
 /* ---- visual refinement layer (presentation only) ---- */
 .review-panel { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--fg-muted) 38%, transparent) transparent; }
-.panel-head { gap: 7px; }
+.panel-head { gap: 5px; flex-wrap: wrap; }
+.panel-head .el-button { margin-left: 0; }
+.r-line1 .muted, .mini { flex: none; }
+.r-line2 { flex-wrap: wrap; }
+.r-line2 .muted, .r-quote { overflow-wrap: anywhere; }
 .head-glyph { flex: none; font-size: 14px; color: var(--accent); opacity: .9; }
 .title { font-weight: 650; letter-spacing: .01em; }
 .hint { background: var(--surface-muted); border-color: color-mix(in srgb, var(--border) 80%, var(--bg2)); border-radius: var(--radius-sm); color: var(--fg-dim); }
 .review-item { background: var(--glass-g1-bg); border-color: color-mix(in srgb, var(--border) 85%, var(--bg2)); border-radius: var(--radius-md); box-shadow: var(--glass-highlight); transition: border-color var(--motion-hover) var(--ease-standard), box-shadow var(--motion-hover) var(--ease-standard); }
 .review-item:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: var(--glass-highlight), var(--shadow-sm); }
-.r-file { color: var(--accent-hover); font-weight: 600; }
+.r-file { color: var(--accent-hover); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .r-quote { border-left-color: color-mix(in srgb, var(--accent) 50%, transparent); }
 .r-replies { background: color-mix(in srgb, var(--bg2) 75%, var(--surface-muted)); border: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
 .r-reply-author { font-weight: 650; }

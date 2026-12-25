@@ -893,7 +893,7 @@ async function send() {
 </template>
 
 <style scoped>
-.agent-panel { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; overflow: hidden; container: agent-panel / size; background: var(--bg2); }
+.agent-panel { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; container: agent-panel / size; background: var(--bg2); }
 .agent-panel.drag-over::after { content: '松开鼠标，将图片 / 文件添加到消息'; position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; font-size: 14px; color: var(--accent); background: color-mix(in srgb, var(--bg2) 82%, transparent); border: 2px dashed var(--accent); border-radius: 8px; pointer-events: none; }
 .agent-panel.drag-over .composer { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring); }
 .starter-chips {
@@ -936,8 +936,8 @@ async function send() {
 .panel-head :deep(.el-select__wrapper.is-focused) { box-shadow: 0 0 0 1px var(--accent) inset; }
 .panel-head :deep(.el-select__wrapper.is-disabled) { background: transparent; }
 .panel-head :deep(.el-select__placeholder) { color: var(--fg-dim); font-size: 11px; }
-.guide-wrap { flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; }
-.guide { text-align: center; max-width: 260px; }
+.guide-wrap { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 16px; }
+.guide { margin: auto; text-align: center; min-width: 0; max-width: 260px; overflow-wrap: anywhere; }
 .guide-title { font-weight: 700; margin-bottom: 8px; }
 .guide p { font-size: 13px; line-height: 1.6; }
 .messages-viewport { position: relative; flex: 1; min-height: 0; display: flex; overflow: hidden; }
@@ -976,7 +976,7 @@ async function send() {
 .composer { min-width: 0; padding: 5px; background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; box-shadow: none; transition: border-color .16s, box-shadow .16s; }
 .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring); }
 .composer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 3px; }
-.composer-submit { display: flex; align-items: center; gap: 6px; margin-inline-start: auto; }
+.composer-submit { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-inline-start: auto; max-width: 100%; }
 .composer-actions .el-button { margin-left: 0; height: 30px; padding: 0 11px; }
 .composer-hint { font-size: 10px; color: var(--fg-muted); white-space: nowrap; }
 .attach-btn { background: transparent; border: 1px solid transparent; border-radius: 7px; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: var(--fg-dim); cursor: pointer; flex-shrink: 0; padding: 0; }
@@ -993,30 +993,6 @@ async function send() {
 .input-area .el-textarea { width: 100%; min-width: 0; }
 .input-area :deep(.el-textarea__inner) { line-height: 1.65; padding: 8px; resize: none; background: transparent; box-shadow: none; font-size: 13px; }
 .send { flex-shrink: 0; }
-
-@container agent-panel (max-width: 270px) {
-  .composer-hint { display: none; }
-}
-@container agent-panel (max-height: 520px) {
-  .agent-heading { min-height: 34px; padding: 3px 6px 3px 10px; }
-  .panel-head { padding: 0 8px 5px; gap: 6px; }
-  .messages { padding: 6px 8px; }
-  .message-list { gap: 10px; }
-  .run-status { padding: 4px 8px; font-size: 11px; }
-  .run-status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .input-area { padding: 6px 8px 8px; }
-  .input-area :deep(.el-textarea__inner) { min-height: 30px !important; max-height: min(22cqh, 90px) !important; overflow-y: auto; padding: 5px 7px; }
-  .composer-hint { display: none; }
-  .sel-chip { margin: 0 8px 4px; padding: 4px 6px; }
-  .attach-chips { max-height: 40px; padding: 4px 8px 0; }
-}
-@container agent-panel (max-height: 300px) {
-  .panel-head { padding-block: 4px; }
-  .messages { padding-block: 2px; }
-  .input-area { padding-block: 4px; }
-  .input-area :deep(.el-textarea__inner) { max-height: 34px !important; }
-}
-
 
 /* AI assistance reads as a focused writing companion, not a separate chat app. */
 .agent-panel { background: transparent; border-left: 1px solid var(--border); }
@@ -1038,8 +1014,7 @@ async function send() {
 .composer { background: var(--surface-raised); box-shadow: none; border-radius: 10px; }
 .sel-chip { border-color: var(--border); background: var(--glass-inset); }
 
-/* Visual refinement layer: sage identity marks, semantic soft bars, token motion.
-   Presentation only; compact container-query sizing above stays in charge. */
+/* Keep compact container rules after the shared presentation styles. */
 .agent-mark { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; }
 .agent-heading strong { letter-spacing: .02em; }
 .agent-presence.busy::before { animation: presence-pulse 1.8s var(--ease-standard) infinite; }
@@ -1092,6 +1067,39 @@ async function send() {
 @keyframes jump-in {
   from { opacity: 0; transform: translateX(-50%) translateY(4px); }
   to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+@container agent-panel (max-width: 270px) {
+  .composer-hint { display: none; }
+  .panel-head { padding-inline: 7px; gap: 3px; }
+  .model-select { flex-basis: 100px; }
+  .reasoning-select { flex-basis: 82px; }
+  .input-area { padding-inline: 7px; }
+  .composer-actions, .composer-submit { gap: 3px; }
+  .composer-actions .el-button { padding-inline: 7px; }
+  .composer-actions :deep(.context-trigger-track) { display: none; }
+  .messages, .guide-wrap { padding-inline: 8px; }
+  .guide { padding: 10px; }
+}
+@container agent-panel (max-height: 520px) {
+  .agent-heading { min-height: 34px; padding: 3px 6px 3px 10px; }
+  .panel-head { padding: 3px 8px; }
+  .messages { padding: 6px 8px; }
+  .message-list { gap: 10px; }
+  .run-status { padding: 4px 8px; font-size: 11px; }
+  .run-status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .input-area { padding: 6px 8px 8px; }
+  .input-area :deep(.el-textarea__inner) { min-height: 30px !important; max-height: min(22cqh, 90px) !important; overflow-y: auto; padding: 5px 7px; }
+  .composer-hint { display: none; }
+  .sel-chip { margin: 0 8px 4px; padding: 4px 6px; }
+  .attach-chips { max-height: 40px; padding: 4px 8px 0; }
+}
+@container agent-panel (max-height: 400px) {
+  .messages-viewport { min-height: 72px; }
+}
+@container agent-panel (max-height: 300px) {
+  .messages { padding-block: 2px; }
+  .input-area { padding-block: 4px; }
+  .input-area :deep(.el-textarea__inner) { max-height: 34px !important; }
 }
 @media (prefers-reduced-motion: reduce) {
   .agent-presence.busy::before { animation: none; }

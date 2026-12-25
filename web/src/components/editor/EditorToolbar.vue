@@ -313,4 +313,25 @@ function insertTable() {
 .sep { height: 16px; opacity: .8; }
 .insert-tools .tb { border-radius: 8px; }
 .insert-tools .tb:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-hover); }
+
+/* The editor can be narrow even while both side panels are docked. */
+@container editor-center (max-width: 490px) {
+  .editor-toolbar { padding-inline: 6px; gap: 4px; }
+  .format-tools { gap: 1px; }
+  .format-tools .tb { padding-inline: 5px; min-width: 28px; }
+  .format-tools .sep { margin-inline: 1px; }
+  .insert-trigger { gap: 4px; }
+  .toolbar-views { gap: 3px; }
+  .review-toggle, .seg-btn { padding-inline: 7px; }
+}
+@container editor-center (max-width: 385px) and (min-height: 430px) {
+  .editor-toolbar { flex-wrap: wrap; }
+  .format-tools { flex-basis: 100%; justify-content: space-between; }
+  .toolbar-views { flex: 1; justify-content: space-between; }
+  .toolbar-views .seg { margin-left: auto; }
+}
+@container editor-center (max-height: 470px) {
+  .editor-toolbar { min-height: 36px; padding-block: 2px; }
+}
+.insert-tools { max-height: calc(100dvh - 136px); overflow-y: auto; scrollbar-width: thin; }
 </style>

@@ -359,7 +359,7 @@ onBeforeUnmount(() => {
   z-index: 30;
   display: flex;
   flex-direction: column;
-  max-height: 360px;
+  max-height: min(360px, max(150px, 100cqh - 106px));
   border: 1px solid var(--glass-edge, var(--border));
   border-radius: var(--radius-md);
   background: var(--glass-strong, var(--bg));
@@ -539,6 +539,14 @@ onBeforeUnmount(() => {
 .session-mini-btn.primary { border-color: var(--accent); background: var(--accent); color: #fff; }
 .session-empty { padding: 14px 8px; text-align: center; font-size: 11.5px; color: var(--fg-muted); }
 
+@container agent-panel (max-width: 270px) {
+  .session-bar { padding-inline: 7px; }
+  .session-popover { inset-inline: 3px; }
+  .session-item { flex-wrap: wrap; }
+  .session-item-main { flex-basis: 100%; }
+  .session-item-actions { margin-left: auto; }
+  .session-popover-head { gap: 4px; flex-wrap: wrap; }
+}
 @media (prefers-reduced-motion: reduce) {
   .session-trigger, .session-new-btn, .session-chevron, .session-item { transition: none; }
 }

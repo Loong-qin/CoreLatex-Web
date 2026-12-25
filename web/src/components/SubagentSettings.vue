@@ -9,7 +9,9 @@ const props = defineProps({
 });
 const emit = defineEmits(['change']);
 const models = computed(() => props.providers.filter(p => p.enabled !== false).flatMap(p =>
-  (p.models || []).filter(m => m.enabled !== false && m.model?.trim()).map(m => ({ ...m, providerName: p.name }))));
+  (p.models || []).filter(m => m.enabled !== false && m.model?.trim()).map(m => ({
+    ...m, displayName: `${p.name || '模型'} · ${m.name || m.model}`,
+  }))));
 const model = computed(() => models.value.find(m => m.id === (props.modelId || props.activeModelId)));
 const missingModel = computed(() => Boolean(props.modelId && !model.value));
 const levels = computed(() => modelReasoningLevels(model.value));
@@ -45,10 +47,11 @@ function selectModel(id) {
       </div>
       <div class="subagent-field">
         <label id="subagent-model-label">子智能体模型</label>
-        <el-select :empty-values="[null, undefined]" :model-value="modelId" aria-label="子智能体模型" aria-labelledby="subagent-model-label" @update:model-value="selectModel">
+        <el-select :empty-values="[null, undefined]" :model-value="modelId" fit-input-width :title="modelId ? model?.displayName : undefined"
+          aria-label="子智能体模型" aria-labelledby="subagent-model-label" @update:model-value="selectModel">
           <el-option label="跟随主智能体" value="" />
-          <el-option v-if="missingModel" label="原模型已不可用 · 请重新选择" :value="modelId" disabled />
-          <el-option v-for="item in models" :key="item.id" :value="item.id" :label="`${item.providerName || '模型'} · ${item.name || item.model}`" />
+          <el-option v-if="missingModel" class="subagent-model-option" label="原模型已不可用 · 请重新选择" :value="modelId" disabled />
+          <el-option v-for="item in models" :key="item.id" class="subagent-model-option" :value="item.id" :label="item.displayName" />
         </el-select>
       </div>
       <div class="subagent-field">
@@ -76,10 +79,14 @@ function selectModel(id) {
 .subagent-field { min-width: 0; }
 .subagent-field label { display: block; margin-bottom: 9px; font-size: 12px; font-weight: 500; color: var(--fg); }
 .subagent-field .el-select { width: 100%; }
+.subagent-model-option { height: auto; line-height: 1.5; padding-block: 7px; white-space: normal; overflow-wrap: anywhere; }
 .subagent-hint { margin: 10px 0 0; font-size: 12px; line-height: 1.8; color: var(--fg-dim); }
 .unavailable { color: var(--warning, var(--fg)); }
-@container(max-width:600px) { .subagent-fields { grid-template-columns: 1fr; gap: 14px; } }
-@media(max-width:760px) { .subagent-fields { grid-template-columns: 1fr; gap: 14px; } }
+@container settings-content (max-width: 540px) {
+  .subagent-settings { padding: 16px 0; }
+  .subagent-fields { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .subagent-field .el-input-number { width: 100%; }
+}
 
 /* Visual refinement layer: quieter labels, semantic warning strip. */
 .subagent-field label { font-weight: 550; color: var(--fg-dim); letter-spacing: .01em; }

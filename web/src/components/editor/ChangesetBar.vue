@@ -10,6 +10,7 @@ import { reviewHunksFor } from '../../lib/diffDecorations.js';
 import { buildDiffRows } from '../../lib/diffRows.js';
 import { fileReviewKind, fileReviewLabel, groupPendingChangesetFiles } from '../../lib/changesetUtils.js';
 import FileReview from './FileReview.vue';
+import DiffDialog from './DiffDialog.vue';
 
 const store = useEditorStore();
 const ui = useUiStore();
@@ -338,7 +339,8 @@ watch(() => store.proposalReviewRequest, async (req) => {
     </div>
     </div>
   </div>
-  <el-dialog v-model="proposalReview.visible" :title="'审查提案 · ' + proposalReview.filePath" width="min(1000px, 94vw)" @closed="closeProposals">
+  <DiffDialog v-model="proposalReview.visible" :title="'审查提案 · ' + proposalReview.filePath" width="min(1000px, 94vw)" @closed="closeProposals">
+    <div class="proposal-path mono">{{ proposalReview.filePath }}</div>
     <p v-if="proposalReview.loading" class="muted" role="status">正在加载提案…</p>
     <p v-else-if="proposalReview.updated" class="muted proposal-note" role="status">提案预览已更新，请核对当前差异。</p>
     <section v-for="item in proposalReview.items" :key="item.id" class="proposal-item">
@@ -359,7 +361,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
       </div>
     </section>
     <template #footer><el-button @click="closeProposals">关闭</el-button></template>
-  </el-dialog>
+  </DiffDialog>
   <FileReview ref="fileReview" :pending="fileReviews" :busy="operationBusy" />
 </template>
 
@@ -419,6 +421,8 @@ watch(() => store.proposalReviewRequest, async (req) => {
 }
 .cs-actions {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
   margin-left: auto;
@@ -511,15 +515,16 @@ watch(() => store.proposalReviewRequest, async (req) => {
 }
 .proposal-note { margin-top: 0; }
 .proposal-item + .proposal-item { margin-top: 18px; }
-.proposal-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.proposal-path { margin-bottom: 10px; font-size: 12px; color: var(--fg-dim); overflow-wrap: anywhere; }
+.proposal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
 .proposal-head > span:first-child { margin-right: auto; }
-.proposal-diff { max-height: 50vh; overflow: auto; border: 1px solid var(--border); border-radius: 6px; font-family: var(--mono); font-size: 12px; }
-.proposal-row { display: flex; min-width: max-content; line-height: 1.65; }
+.proposal-diff { overflow: clip; border: 1px solid var(--border); border-radius: 6px; font-family: var(--mono); font-size: 12px; }
+.proposal-row { display: flex; line-height: 1.65; }
 .proposal-row.add { background: rgba(40, 167, 69, 0.13); }
 .proposal-row.del { background: rgba(220, 53, 69, 0.13); }
 .proposal-row .line-no { width: 42px; flex: none; color: var(--fg-dim); text-align: right; padding-right: 8px; user-select: none; }
 .diff-sign { width: 20px; flex: none; text-align: center; user-select: none; }
-.proposal-row code { white-space: pre; padding-right: 12px; }
+.proposal-row code { flex: 1; min-width: 0; padding-right: 12px; font: inherit; }
 
 /* ---- visual refinement layer (presentation only) ---- */
 .changeset-bar { border-bottom-color: color-mix(in srgb, var(--border) 78%, var(--bg2)); background: color-mix(in srgb, var(--warn-soft) 30%, var(--bg2)); }
@@ -543,6 +548,19 @@ watch(() => store.proposalReviewRequest, async (req) => {
 .proposal-row.del code { color: color-mix(in srgb, var(--danger) 82%, var(--fg)); }
 .proposal-row .line-no { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .proposal-row .line-no + .line-no { border-right: 1px solid color-mix(in srgb, var(--border) 65%, transparent); margin-right: 6px; }
+.proposal-head .el-button { margin-left: 0; }
+@container editor-center (max-width: 510px) {
+  .cs-head, .cs-file, .draft-alert { padding-inline: 7px; gap: 4px 6px; }
+  .cs-actions { gap: 4px; }
+  .cs-actions .el-button { padding-inline: 6px; }
+  .file-path { flex-basis: 90px; }
+}
+@media (max-width: 540px) {
+  .proposal-head { gap: 6px; }
+  .proposal-row .line-no { width: 32px; padding-right: 4px; }
+  .diff-sign { width: 14px; }
+  .proposal-row code { padding-right: 4px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .cs-file, .rev-btn, .cs-chevron, .cs-toggle { transition: none; }
 }

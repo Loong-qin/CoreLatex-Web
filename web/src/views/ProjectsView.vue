@@ -5,6 +5,7 @@ import { api, fmtBytes, fmtSeconds, timeAgo } from '../api.js';
 import { useAuthStore } from '../stores/auth.js';
 import { setCollabUser } from '../lib/collabClient.js';
 import { useUiStore } from '../stores/ui.js';
+import { useContentWidth } from '../lib/useContentWidth.js';
 import { projectPath, navigateProjectLink } from '../lib/projectNavigation.js';
 import { PROJECT_VIEWS, viewQuery, usagePercent, projectActions, formatTokens } from '../lib/projectUtils.js';
 import { Setting, DataBoard, SwitchButton, Document, User, Clock, MoreFilled, Search, Plus, TopRight, FolderOpened, Share, Box, Delete, TrendCharts, Timer, MagicStick } from '@element-plus/icons-vue';
@@ -58,8 +59,24 @@ const viewTitle = computed(() => PROJECT_VIEWS.find((v) => v.key === view.value)
 const viewMode = ref(localStorage.getItem('corelatex.projectViewMode') || 'list');
 watch(viewMode, (v) => localStorage.setItem('corelatex.projectViewMode', v));
 
-// 左侧栏宽度：拖动手柄调整并记忆（180–420px）
-const sidebarWidth = ref(Math.min(420, Math.max(180, Number(localStorage.getItem('corelatex.sidebarWidth')) || 230)));
+// 调整窗口只限制实际宽度，回到大窗口后恢复用户保存的侧栏宽度。
+const page = ref(null);
+const main = ref(null);
+const pageWidth = useContentWidth(page);
+const mainWidth = useContentWidth(main);
+const usageOpen = ref(false);
+watch(pageWidth, width => { if (width > 760) usageOpen.value = false; });
+const preferredWidth = ref(Number(localStorage.getItem('corelatex.sidebarWidth')) || 230);
+const sidebarMax = computed(() => Math.max(180, Math.min(420, Math.floor(pageWidth.value / 3))));
+const clampSidebar = width => Math.min(sidebarMax.value, Math.max(180, width));
+const sidebarWidth = computed(() => clampSidebar(preferredWidth.value));
+// 标题、各信息列、操作列的最小总宽度，另留出表格边框和缩放取整余量。
+const compactList = computed(() => mainWidth.value < 712);
+const actionWidth = computed(() => {
+  if (!compactList.value) return 108;
+  return view.value === 'trash' ? 56 : 88;
+});
+
 let stopSideResize = () => {};
 function startSideResize(e) {
   stopSideResize();
@@ -67,7 +84,8 @@ function startSideResize(e) {
   const startX = e.clientX;
   const startW = sidebarWidth.value;
   const onMove = (ev) => {
-    sidebarWidth.value = Math.min(420, Math.max(180, startW + ev.clientX - startX));
+    const width = clampSidebar(startW + ev.clientX - startX);
+    if (width !== sidebarWidth.value) preferredWidth.value = width;
   };
   const onUp = () => {
     document.removeEventListener('pointermove', onMove);
@@ -75,7 +93,8 @@ function startSideResize(e) {
     document.removeEventListener('pointercancel', onUp);
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
-    localStorage.setItem('corelatex.sidebarWidth', String(sidebarWidth.value));
+    localStorage.setItem('corelatex.sidebarWidth', String(preferredWidth.value));
+    stopSideResize = () => {};
   };
   stopSideResize = onUp;
   document.addEventListener('pointermove', onMove);
@@ -95,8 +114,11 @@ onBeforeUnmount(() => {
 function resizeSidebarByKey(e) {
   if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(e.key)) return;
   e.preventDefault();
-  sidebarWidth.value = e.key === 'Home' ? 230 : Math.min(420, Math.max(180, sidebarWidth.value + (e.key === 'ArrowRight' ? 10 : -10)));
-  localStorage.setItem('corelatex.sidebarWidth', String(sidebarWidth.value));
+  const width = e.key === 'Home' ? 230 : clampSidebar(sidebarWidth.value + (e.key === 'ArrowRight' ? 10 : -10));
+  if (width !== sidebarWidth.value) {
+    preferredWidth.value = width;
+    localStorage.setItem('corelatex.sidebarWidth', String(width));
+  }
 }
 
 // 列表整行点击进入项目；点到操作按钮/链接时忽略
@@ -187,7 +209,12 @@ watch(q, () => {
   invalidateProjectLoad();
   searchTimer = setTimeout(load, 300);
 });
-watch(view, () => { clearTimeout(searchTimer); load(); });
+watch(view, () => {
+  usageOpen.value = false;
+  if (main.value) main.value.scrollTop = 0;
+  clearTimeout(searchTimer);
+  load();
+});
 watch(() => auth.user, (user) => {
   if (user) setCollabUser(user.displayName || user.username);
 }, { immediate: true });
@@ -364,11 +391,13 @@ function logout() {
 </script>
 
 <template>
-  <div class="projects-page">
+  <div ref="page" class="projects-page" :class="{ 'is-trash': view === 'trash' }">
     <!-- 左侧边栏（宽度可拖动） -->
-    <aside class="sidebar" :style="{ width: sidebarWidth + 'px' }">
+    <aside class="sidebar" :style="{ width: sidebarWidth + 'px' }" @keydown.esc="usageOpen = false">
       <div class="side-head">
         <a class="workspace-brand" href="/" @click.prevent="view = 'all'" aria-label="CoreLatex 项目首页"><BrandMark class="brand-mark" :size="36" aria-hidden="true" /><span>CoreLatex<small>论文工作台</small></span></a>
+        <button v-if="auth.usage" class="usage-toggle" type="button" aria-controls="project-usage"
+          :aria-expanded="usageOpen" @click="usageOpen = !usageOpen">用量</button>
         <div class="head-btns">
           <el-tooltip content="设置" placement="bottom">
             <button class="icon-btn" aria-label="设置" :aria-pressed="view === 'settings'" :class="{ on: view === 'settings' }" @click="view = view === 'settings' ? 'all' : 'settings'"><el-icon><Setting /></el-icon></button>
@@ -382,7 +411,8 @@ function logout() {
         </div>
       </div>
       <div class="user-name"><span class="user-avatar" aria-hidden="true">{{ (auth.user?.displayName || auth.user?.username || 'C').slice(0, 1).toUpperCase() }}</span><span>{{ auth.user?.displayName || auth.user?.username || '' }}</span></div>
-      <nav class="side-nav" aria-label="项目导航">        <button
+      <nav class="side-nav" aria-label="项目导航">
+        <button
           v-for="v in PROJECT_VIEWS"
           :key="v.key"
           class="nav-item"
@@ -390,12 +420,12 @@ function logout() {
           :aria-current="view === v.key ? 'page' : undefined"
           @click="view = v.key"
         ><el-icon class="nav-icon" aria-hidden="true"><component :is="NAV_ICONS[v.key]" /></el-icon>{{ v.label }}</button>
-        <button class="nav-item" :class="{ active: view === 'stats' }" title="查看完整数据统计" @click="view = 'stats'"><el-icon class="nav-icon" aria-hidden="true"><TrendCharts /></el-icon>数据统计</button>
+        <button class="nav-item" :class="{ active: view === 'stats' }" :aria-current="view === 'stats' ? 'page' : undefined" title="查看完整数据统计" @click="view = 'stats'"><el-icon class="nav-icon" aria-hidden="true"><TrendCharts /></el-icon>数据统计</button>
       </nav>
 
-      <el-divider />
+      <el-divider v-if="auth.usage" />
 
-      <el-card v-if="auth.usage" class="usage-card" shadow="never">
+      <el-card v-if="auth.usage" id="project-usage" class="usage-card" :class="{ expanded: usageOpen }" shadow="never">
         <div class="usage-title"><el-icon aria-hidden="true"><TrendCharts /></el-icon>用量数据</div>
         <div class="usage-row">
           <span><el-icon aria-hidden="true"><Document /></el-icon>项目数</span>
@@ -439,15 +469,22 @@ function logout() {
         </template>
       </el-card>
     </aside>
-    <div class="side-resizer" role="separator" tabindex="0" aria-label="调整项目侧栏宽度" aria-orientation="vertical" :aria-valuenow="sidebarWidth" :aria-valuemin="180" :aria-valuemax="420" title="拖动或按方向键调整侧栏宽度" @pointerdown="startSideResize" @keydown="resizeSidebarByKey"></div>
+    <div class="side-resizer" role="separator" tabindex="0" aria-label="调整项目侧栏宽度" aria-orientation="vertical" :aria-valuenow="sidebarWidth" :aria-valuemin="180" :aria-valuemax="sidebarMax" title="拖动或按方向键调整侧栏宽度" @pointerdown="startSideResize" @keydown="resizeSidebarByKey"></div>
 
     <!-- 主区 -->
-    <main class="main">
+    <main ref="main" class="main">
       <StatsPanel v-if="view === 'stats'" />
       <AdminView v-else-if="view === 'admin'" embedded />
       <SettingsView v-else-if="view === 'settings'" embedded @navigate="(t) => (view = t)" />
       <template v-else>
-      <header class="projects-heading"><div><span class="page-eyebrow">WORKSPACE</span><h1>{{ viewTitle }}<span class="project-count">{{ projects.length }}</span></h1><p>{{ q.trim() ? '按项目名称查找你的文稿' : '打开项目开始工作，可在编辑器内快速切换其他项目。' }}</p></div></header>
+      <header class="projects-heading">
+        <div>
+          <span class="page-eyebrow">WORKSPACE</span>
+          <h1>{{ viewTitle }}<span class="project-count">{{ projects.length }}</span></h1>
+          <p v-if="view === 'trash'">通过项目操作菜单恢复项目或彻底删除。</p>
+          <p v-else>{{ q.trim() ? '按项目名称查找你的文稿' : '打开项目开始工作，可在编辑器内快速切换其他项目。' }}</p>
+        </div>
+      </header>
       <div class="toolbar">
         <el-input
           v-model="q"
@@ -457,7 +494,6 @@ function logout() {
           :prefix-icon="Search"
           aria-label="搜索项目"
         />
-        <div class="grow"></div>
         <el-radio-group v-model="viewMode" size="small" class="mode-toggle" aria-label="项目显示方式">
           <el-radio-button value="list">列表</el-radio-button>
           <el-radio-button value="card">卡片</el-radio-button>
@@ -470,12 +506,14 @@ function logout() {
         <div v-for="row in projects" :key="row.id" class="proj-card" @click="openProject(row)">
           <div class="proj-card-head">
             <span class="proj-icon"><el-icon><Document /></el-icon></span>
-            <span v-if="view === 'trash'" class="proj-card-title">{{ row.name }}</span>
-            <a v-else class="proj-card-title" :href="projectPath(row)" @click.stop="navigateProjectLink($event, row, router)">{{ row.name }}</a>
+            <span v-if="view === 'trash'" class="proj-card-title" :title="row.name">{{ row.name }}</span>
+            <a v-else class="proj-card-title" :title="row.name" :href="projectPath(row)" @click.stop="navigateProjectLink($event, row, router)">{{ row.name }}</a>
             <el-tag v-if="row.archived && view !== 'archived'" size="small" type="info">已归档</el-tag>
             <el-dropdown
               class="proj-more"
               trigger="click"
+              max-height="max(96px, calc(50dvh - 36px))"
+              :disabled="busy"
               @command="(cmd) => doAction(row, cmd)"
             >
               <button type="button" class="proj-more-btn" :aria-label="`更多操作：${row.name}`" title="更多操作" @click.stop>
@@ -503,7 +541,10 @@ function logout() {
         <div v-if="!loading && !projects.length" class="empty muted card-empty">
           <el-icon class="empty-icon" aria-hidden="true"><component :is="q.trim() ? Search : FolderOpened" /></el-icon>
           <template v-if="q.trim()">没有匹配「{{ q.trim() }}」的项目</template>
-          <template v-else>还没有项目，点击右上角「新建项目」开始吧</template>
+          <template v-else-if="view === 'trash'">回收站是空的</template>
+          <template v-else-if="view === 'archived'">没有已归档的项目</template>
+          <template v-else-if="view === 'shared'">还没有人与你共享项目</template>
+          <template v-else>还没有项目，点击「新建项目」开始吧</template>
         </div>
       </div>
 
@@ -513,32 +554,38 @@ function logout() {
         v-loading="loading"
         :data="projects"
         class="project-table clickable"
+        :class="{ compact: compactList }"
         row-key="id"
         @row-click="onRowClick"
       >
-        <el-table-column label="标题" min-width="220">
+        <el-table-column label="标题" :min-width="compactList ? 112 : 220">
           <template #default="{ row }">
             <span v-if="view === 'trash'" class="proj-link">{{ row.name }}</span>
             <a v-else class="proj-link" @click="navigateProjectLink($event, row, router)" :href="projectPath(row)">{{ row.name }}</a>
             <el-tag v-if="row.archived && view !== 'archived'" size="small" type="info" class="row-tag">已归档</el-tag>
+            <div v-if="compactList" class="row-meta muted">
+              <span><el-icon aria-hidden="true"><User /></el-icon>{{ row.ownerName }}</span>
+              <span><el-icon aria-hidden="true"><Clock /></el-icon>{{ timeAgo(row.updatedAt) }}</span>
+              <span><el-icon aria-hidden="true"><Document /></el-icon>{{ projectSize(row) }}</span>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column prop="ownerName" label="拥有者" width="140" />
-        <el-table-column label="大小" width="110">
+        <el-table-column v-if="!compactList" prop="ownerName" label="拥有者" width="140" />
+        <el-table-column v-if="!compactList" label="大小" width="110">
           <template #default="{ row }">
             <span class="muted">{{ projectSize(row) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="最近修改" width="130">
+        <el-table-column v-if="!compactList" label="最近修改" width="130">
           <template #default="{ row }">
             <span class="muted">{{ timeAgo(row.updatedAt) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="108" align="right" fixed="right">
+        <el-table-column label="操作" :width="actionWidth" align="right" fixed="right">
           <template #default="{ row }">
             <div class="table-project-actions">
             <a v-if="view !== 'trash'" class="project-new-tab table-new-tab" :href="projectPath(row)" target="_blank" rel="noopener" :aria-label="`在新标签页打开：${row.name}`" title="可选：在新标签页打开" @click.stop><el-icon aria-hidden="true"><TopRight /></el-icon></a>
-            <el-dropdown trigger="click" :disabled="busy" @command="(cmd) => doAction(row, cmd)">
+            <el-dropdown trigger="click" max-height="max(96px, calc(50dvh - 36px))" :disabled="busy" @command="(cmd) => doAction(row, cmd)">
               <button type="button" class="proj-more-btn table-more" :aria-label="`更多操作：${row.name}`" :disabled="busy" @click.stop><el-icon><MoreFilled /></el-icon></button>
               <template #dropdown><el-dropdown-menu>
                 <el-dropdown-item v-for="a in rowActions(row)" :key="a" :command="a" :style="DANGER_ACTIONS.has(a) ? 'color: var(--danger)' : ''">{{ ACTION_LABELS[a] }}</el-dropdown-item>
@@ -554,7 +601,7 @@ function logout() {
             <template v-else-if="view === 'trash'">回收站是空的</template>
             <template v-else-if="view === 'shared'">还没有人与你共享项目</template>
             <template v-else-if="view === 'archived'">没有已归档的项目</template>
-            <template v-else>还没有项目，点击右上角「新建项目」开始吧</template>
+            <template v-else>还没有项目，点击「新建项目」开始吧</template>
           </div>
         </template>
       </el-table>
@@ -635,12 +682,99 @@ function logout() {
 .project-new-tab { display: inline-flex; align-items: center; gap: 5px; color: var(--fg-dim); text-decoration: none; font-size: 11px; border-radius: 6px; }
 .project-new-tab:hover { color: var(--accent); background: var(--accent-soft); }.card-new-tab { margin: 13px 0 -3px; padding: 4px 6px; }.table-project-actions { display: flex; justify-content: flex-end; align-items: center; gap: 5px; }.table-new-tab { width: 28px; height: 28px; justify-content: center; font-size: 15px; }
 
-.projects-page{display:flex;height:100%;min-height:0;background:transparent}
-.sidebar{min-width:180px;flex-shrink:0;background:var(--bg2);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:24px 16px 18px;overflow-y:auto}
-.side-head{display:flex;flex-direction:column;align-items:stretch;gap:20px;padding:0 8px}.workspace-brand{display:flex;align-items:center;gap:11px;color:var(--fg);text-decoration:none;font-size:17px;font-weight:700;letter-spacing:-.5px}.workspace-brand small{display:block;color:var(--fg-dim);font-size:10px;font-weight:500;letter-spacing:1.5px;margin-top:4px}.brand-mark{display:grid;place-items:center;position:relative;width:36px;height:38px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--border));border-radius:10px;background:var(--accent-soft);color:var(--accent);font-family:Georgia,serif;font-size:26px;font-weight:500}.brand-mark span{position:absolute;font-size:16px;bottom:1px;right:5px}.head-btns{display:flex;gap:6px;padding-bottom:14px;border-bottom:1px solid var(--border)}.icon-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--fg-dim);cursor:pointer;font-size:16px}.icon-btn:hover,.icon-btn.on{background:var(--accent-soft);color:var(--accent)}.icon-btn.danger:hover{background:color-mix(in srgb,var(--danger) 10%,transparent);color:var(--danger)}.user-name{display:flex;align-items:center;gap:9px;min-width:0;padding:16px 8px 12px;font-size:12px;color:var(--fg-dim)}.user-name>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.user-avatar{display:grid;place-items:center;flex:none;width:26px;height:26px;background:var(--surface-muted,var(--bg-hover));border:1px solid var(--border);border-radius:50%;font-size:11px;font-weight:600}.side-nav{display:flex;flex-direction:column;gap:5px;margin-top:6px}.nav-item{text-align:left;background:transparent;border:1px solid transparent;border-radius:9px;padding:10px 12px;color:var(--fg-dim);width:100%;font-size:13px}.nav-item:hover{background:var(--bg-hover);color:var(--fg)}.nav-item.active{background:var(--accent-soft);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 18%,transparent);font-weight:600}.sidebar>.el-divider{margin:22px 0 18px}.usage-card{font-size:11px;--el-card-padding:13px;background:var(--surface-muted,var(--bg));border-radius:10px}.usage-title{font-size:11px;letter-spacing:.8px;font-weight:600;margin-bottom:13px;color:var(--fg-dim)}.usage-row{display:flex;justify-content:space-between;gap:10px;margin-bottom:9px}.usage-row>span:last-child{text-align:right}.usage-bar{margin:2px 0 12px}.usage-divider{margin:13px 0}.usage-ai-lines{font-size:10px;display:flex;flex-direction:column;gap:5px;margin:3px 0}.ai-line{display:flex;align-items:center;gap:6px}.ai-dot{width:5px;height:5px;border-radius:50%;flex-shrink:0}.side-resizer{width:5px;flex-shrink:0;cursor:col-resize;background:transparent;touch-action:none}.side-resizer:hover,.side-resizer:focus-visible{background:var(--accent)}
-.main{flex:1;display:flex;flex-direction:column;min-width:0;padding:36px clamp(20px,3vw,52px);overflow:auto;container-type:inline-size}.projects-heading{display:flex;align-items:center;justify-content:space-between;margin:0 0 26px}.page-eyebrow{font-size:10px;color:var(--accent);font-weight:650;letter-spacing:1.7px}.projects-heading h1{display:flex;align-items:center;gap:12px;margin:8px 0;font-size:27px;font-weight:650;letter-spacing:-.5px}.project-count{display:inline-flex;align-items:center;justify-content:center;min-width:27px;height:23px;padding:0 7px;border:1px solid var(--border);border-radius:6px;background:var(--bg2);color:var(--fg-dim);font-size:11px;font-weight:500;letter-spacing:0}.projects-heading p{margin:0;font-size:12px;color:var(--fg-dim);line-height:1.7}.toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px}.search{width:min(320px,100%)}.grow{flex:1}.mode-toggle{flex:none}.create-project{flex:none}.mode-toggle :deep(.el-radio-button__inner){font-size:12px;padding:8px 12px}.project-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:18px;align-content:start;flex:1;min-height:0}.proj-card{position:relative;overflow:hidden;border:1px solid var(--border);border-radius:var(--radius-lg,14px);background:var(--surface-raised,var(--bg2));padding:22px 20px;cursor:pointer;display:flex;flex-direction:column;gap:25px;transition:border-color .15s,box-shadow .15s}.proj-card:hover,.proj-card:focus-within{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));box-shadow:var(--shadow-sm)}.proj-card-head{display:flex;align-items:center;gap:12px;min-width:0}.proj-icon{width:39px;height:44px;border:1px solid color-mix(in srgb,var(--accent) 20%,var(--border));border-radius:8px;flex:none;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);font-size:20px}.proj-card-title{color:var(--fg);font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:none}.proj-card-title:hover{color:var(--accent)}.proj-card-meta{display:flex;flex-wrap:wrap;gap:10px 16px;font-size:11px}.meta-item{display:flex;align-items:center;gap:6px}.meta-item:first-child{width:100%}.meta-item .el-icon{font-size:12px;color:var(--fg-dim)}.proj-more{margin-left:auto;flex-shrink:0}.proj-more-btn{width:28px;height:28px;border:1px solid transparent;border-radius:7px;display:flex;align-items:center;justify-content:center;background:transparent;color:var(--fg-dim);font-size:16px;cursor:pointer}.proj-more-btn:hover{background:var(--bg-hover);color:var(--fg)}.table-more{margin-left:auto}.card-empty{grid-column:1/-1}.project-table{flex:1;border:1px solid var(--border);border-radius:var(--radius-lg,14px);overflow:hidden;--el-table-border-color:var(--border);--el-table-header-text-color:var(--fg-dim);--el-table-row-hover-bg-color:var(--bg-hover)}.project-table :deep(th.el-table__cell){background:var(--surface-muted,var(--bg2));font-size:11px;font-weight:500;padding:13px 0}.project-table :deep(td.el-table__cell){padding:18px 0;font-size:12px}.project-table :deep(.cell){padding-left:20px;padding-right:20px}.project-table :deep(.el-table__row){cursor:pointer}.proj-link{color:var(--fg);cursor:pointer;font-size:13px;font-weight:550;text-decoration:none}.proj-link:hover{color:var(--accent)}.row-tag{margin-left:8px}.empty{text-align:center;padding:72px 16px;font-size:13px;line-height:1.8}.hint{font-size:12px;margin:0 0 4px}.member-list{border:1px solid var(--border);border-radius:10px;margin-bottom:14px;max-height:220px;overflow:auto}.member-row{display:flex;align-items:center;gap:10px;padding:12px;border-bottom:1px solid var(--border);overflow-wrap:anywhere}.member-row:last-child{border-bottom:none}.empty-members{padding:18px;text-align:center;font-size:12px}.add-member-row{width:100%;flex-wrap:wrap}.role-select{width:110px;flex-shrink:0}.icon-btn:focus-visible,.nav-item:focus-visible,.proj-more-btn:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-@container(max-width:600px){.toolbar{gap:10px}.search{width:100%;order:-1}.toolbar .grow{display:none}.create-project{margin-left:auto}.projects-heading h1{font-size:23px}.project-table :deep(.cell){padding-left:12px;padding-right:12px}}
-@media(max-width:760px){.projects-page{flex-direction:column}.sidebar{width:100%!important;min-width:0;max-height:none;overflow:visible;padding:14px 16px 0;border-right:none;border-bottom:1px solid var(--border)}.side-head{flex-direction:row;align-items:center;justify-content:space-between;gap:12px;padding:0}.workspace-brand{font-size:15px}.workspace-brand small{display:none}.brand-mark{width:28px;height:30px;font-size:21px;border-radius:7px}.brand-mark span{font-size:12px;right:4px}.head-btns{padding:0;border:0;gap:3px}.user-name,.usage-card,.sidebar>.el-divider{display:none}.side-nav{flex-direction:row;overflow:auto;gap:4px;margin-top:14px;padding-bottom:10px;scrollbar-width:thin}.nav-item{width:auto;white-space:nowrap;padding:8px 10px;font-size:12px}.side-resizer{display:none}.main{padding:24px 18px;min-height:0}.projects-heading{margin-bottom:22px}.project-cards{gap:12px}.proj-card{padding:18px}.add-member-row>.grow{flex-basis:100%}}
+.projects-page { display: flex; height: 100%; min-height: 0; min-width: 0; background: transparent; }
+.sidebar {
+  container: project-sidebar / inline-size;
+  min-width: 180px;
+  max-width: calc(100% / 3);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 16px 18px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior-y: contain;
+  background: var(--bg2);
+  border-right: 1px solid var(--border);
+}
+.sidebar > * { flex-shrink: 0; min-width: 0; }
+.usage-toggle { display: none; }
+.side-head { display: flex; flex-direction: column; align-items: stretch; gap: 20px; padding: 0 8px; }
+.workspace-brand { display: flex; align-items: center; gap: 11px; color: var(--fg); text-decoration: none; font-size: 17px; font-weight: 700; letter-spacing: -.5px; }
+.workspace-brand small { display: block; color: var(--fg-dim); font-size: 10px; font-weight: 500; letter-spacing: 1.5px; margin-top: 4px; }
+.head-btns { display: flex; gap: 6px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.icon-btn { padding: 0; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--fg-dim); cursor: pointer; font-size: 16px; }
+.icon-btn:hover, .icon-btn.on { background: var(--accent-soft); color: var(--accent); }
+.icon-btn.danger:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
+.user-name { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 16px 8px 12px; font-size: 12px; color: var(--fg-dim); }
+.user-name > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-avatar { display: grid; place-items: center; flex: none; width: 26px; height: 26px; background: var(--surface-muted, var(--bg-hover)); border: 1px solid var(--border); border-radius: 50%; font-size: 11px; font-weight: 600; }
+.side-nav { display: flex; flex-direction: column; gap: 5px; margin: 6px 0 22px; }
+.nav-item { text-align: left; background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 10px 12px; color: var(--fg-dim); width: 100%; font-size: 13px; }
+.nav-item:hover { background: var(--bg-hover); color: var(--fg); }
+.nav-item.active { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 18%, transparent); font-weight: 600; }
+.sidebar > .el-divider { margin: auto 0 18px; }
+.usage-card { overflow-wrap: anywhere; font-size: 11px; --el-card-padding: 13px; background: var(--surface-muted, var(--bg)); border-radius: 10px; }
+.usage-title { font-size: 11px; letter-spacing: .8px; font-weight: 600; margin-bottom: 13px; color: var(--fg-dim); }
+.usage-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 8px; margin-bottom: 9px; }
+.usage-row > span:last-child { margin-inline-start: auto; min-width: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.usage-bar { margin: 2px 0 12px; }
+.usage-divider { margin: 13px 0; }
+.usage-ai-lines { font-size: 10px; display: flex; flex-direction: column; gap: 5px; margin: 3px 0; }
+.ai-line { display: flex; align-items: center; gap: 6px; }
+.ai-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; }
+.side-resizer { width: 5px; flex-shrink: 0; cursor: col-resize; background: transparent; touch-action: none; }
+.side-resizer:hover, .side-resizer:focus-visible { background: var(--accent); }
+
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 36px clamp(20px, 3vw, 52px); overflow: auto; scrollbar-gutter: stable; container-type: inline-size; }
+.main > :is(.projects-heading, .toolbar, .project-cards, .project-table, .stats-panel) { flex-shrink: 0; width: 100%; max-width: 1440px; margin-inline: auto; }
+.projects-heading { display: flex; align-items: center; justify-content: space-between; margin: 0 0 26px; }
+.page-eyebrow { font-size: 10px; color: var(--accent); font-weight: 650; letter-spacing: 1.7px; }
+.projects-heading h1 { display: flex; align-items: center; gap: 12px; margin: 8px 0; font-size: 27px; font-weight: 650; letter-spacing: -.5px; }
+.project-count { display: inline-flex; align-items: center; justify-content: center; min-width: 27px; height: 23px; padding: 0 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg2); color: var(--fg-dim); font-size: 11px; font-weight: 500; letter-spacing: 0; }
+.projects-heading p { margin: 0; font-size: 12px; color: var(--fg-dim); line-height: 1.7; }
+.toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+.search { min-width: 0; flex: 1 1 160px; max-width: 320px; }
+.mode-toggle { flex: none; margin-left: auto; }
+.create-project { flex: none; }
+.mode-toggle :deep(.el-radio-button__inner) { font-size: 12px; padding: 8px 12px; }
+
+.project-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); gap: 18px; align-content: start; flex: 1; min-height: 0; }
+.proj-card { position: relative; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-lg, 14px); background: var(--surface-raised, var(--bg2)); padding: 22px 20px; cursor: pointer; display: flex; flex-direction: column; gap: 25px; transition: border-color .15s, box-shadow .15s; }
+.proj-card:hover, .proj-card:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: var(--shadow-sm); }
+.proj-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.proj-icon { width: 39px; height: 44px; border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border)); border-radius: 8px; flex: none; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-size: 20px; }
+.proj-card-title { min-width: 0; color: var(--fg); font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
+a.proj-card-title:hover { color: var(--accent); }
+.proj-card-meta { display: flex; flex-wrap: wrap; gap: 10px 16px; font-size: 11px; }
+.meta-item, .row-meta > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.row-meta { display: flex; flex-wrap: wrap; gap: 3px 14px; margin-top: 4px; font-size: 11px; }
+.meta-item:first-child { width: 100%; }
+.meta-item .el-icon, .row-meta .el-icon { flex: none; font-size: 12px; color: var(--fg-dim); }
+.proj-more { margin-left: auto; flex-shrink: 0; }
+.proj-more-btn { padding: 0; width: 28px; height: 28px; border: 1px solid transparent; border-radius: 7px; display: flex; align-items: center; justify-content: center; background: transparent; color: var(--fg-dim); font-size: 16px; cursor: pointer; }
+.proj-more-btn:hover { background: var(--bg-hover); color: var(--fg); }
+.table-more { margin-left: auto; }
+.card-empty { grid-column: 1/-1; }
+
+.project-table { flex: 1 0 auto; border: 1px solid var(--border); border-radius: var(--radius-lg, 14px); overflow: hidden; --el-table-border-color: var(--border); --el-table-header-text-color: var(--fg-dim); --el-table-row-hover-bg-color: var(--bg-hover); }
+.project-table :deep(th.el-table__cell) { background: var(--surface-muted, var(--bg2)); font-size: 11px; font-weight: 500; padding: 13px 0; }
+.project-table :deep(td.el-table__cell) { padding: 18px 0; font-size: 12px; }
+.project-table :deep(.cell) { padding-left: 20px; padding-right: 20px; }
+.project-table :deep(.el-table__row) { cursor: pointer; }
+.proj-link { overflow-wrap: anywhere; word-break: normal; color: var(--fg); cursor: pointer; font-size: 13px; font-weight: 550; text-decoration: none; }
+a.proj-link:hover { color: var(--accent); }
+.row-tag { margin-left: 8px; }
+.empty { text-align: center; overflow-wrap: anywhere; padding: clamp(24px, 8vh, 72px) 16px; font-size: 13px; line-height: 1.8; }
+
+.hint { font-size: 12px; margin: 0 0 4px; }
+.member-list { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 14px; max-height: 220px; overflow: auto; }
+.member-row { display: flex; align-items: center; gap: 10px; padding: 12px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.member-row:last-child { border-bottom: none; }
+.empty-members { padding: 18px; text-align: center; font-size: 12px; }
+.add-member-row { width: 100%; flex-wrap: wrap; }
+.role-select { width: 110px; flex-shrink: 0; }
+.icon-btn:focus-visible, .nav-item:focus-visible, .proj-more-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 /* Workspace refinement: stronger hierarchy with quiet, actionable surfaces. */
 .sidebar { background: var(--glass-g2-bg); border-color: var(--glass-edge); padding-top: 26px; box-shadow: var(--glass-highlight); -webkit-backdrop-filter: var(--glass-g2-filter); backdrop-filter: var(--glass-g2-filter); }
@@ -726,9 +860,7 @@ function logout() {
 .usage-title .el-icon { font-size: 13px; color: var(--accent); }
 .usage-row > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
 .usage-row > span:first-child .el-icon { font-size: 12px; color: var(--fg-muted); }
-.usage-ai-total { flex-wrap: wrap; row-gap: 3px; }
-.usage-ai-total > span:last-child { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
-.usage-ai-total strong { display: inline-block; white-space: nowrap; }
+.usage-ai-total strong { display: inline-block; max-width: 100%; }
 .usage-card { border-radius: 12px; }
 .usage-bar :deep(.el-progress-bar__outer) { background: color-mix(in srgb, var(--border) 60%, transparent); }
 .proj-icon { background: linear-gradient(150deg, var(--surface-raised), var(--accent-soft)); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--surface-raised) 70%, transparent); }
@@ -747,6 +879,124 @@ function logout() {
 .page-eyebrow::before { content: ''; width: 14px; height: 2px; border-radius: 2px; background: var(--accent); opacity: .55; }
 @media (prefers-reduced-motion: reduce) {
   .proj-card::after { transition: none; }
+}
+
+.project-table.compact :deep(.cell) { padding-inline: 12px; }
+.project-table.compact :deep(td.el-table__cell) { padding-block: 12px; }
+.project-table :deep(.el-table__empty-text) { width: min(100%, 480px); line-height: 1.6; }
+.is-trash .proj-card, .is-trash .proj-link, .is-trash .project-table :deep(.el-table__row) { cursor: default; }
+.proj-card-head .el-tag, .table-project-actions > * { flex: none; }
+
+@container project-sidebar (max-width: 165px) {
+  .side-head { padding-inline: 2px; }
+  .workspace-brand { font-size: 15px; gap: 7px; }
+  .brand-mark { width: 30px; height: 30px; }
+  .usage-card { --el-card-padding: 10px; }
+}
+
+/* Let the search field absorb intermediate widths before breaking the actions onto a second row. */
+@container (max-width: 600px) {
+  .projects-heading { padding-bottom: 16px; margin-bottom: 16px; }
+  .projects-heading h1 { font-size: 23px; }
+  .toolbar { gap: 10px; margin-bottom: 14px; }
+  .project-cards { gap: 12px; }
+  .proj-card { padding: 16px; gap: 16px; }
+  .proj-card-head { gap: 8px; }
+  .card-new-tab { margin-top: 0; align-self: flex-start; }
+}
+@container (max-width: 460px) {
+  .search { flex-basis: 100%; max-width: none; }
+  .mode-toggle { margin-left: 0; }
+  .create-project { margin-left: auto; }
+}
+
+/* Narrow windows keep every destination visible and make the usage card available on demand. */
+@media (max-width: 760px) {
+  .projects-page { flex-direction: column; }
+  .sidebar {
+    width: 100% !important;
+    min-width: 0;
+    max-width: none;
+    max-height: 60%;
+    padding: 12px clamp(12px, 3vw, 18px) 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .side-head { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; padding: 0; }
+  .workspace-brand { font-size: 15px; gap: 8px; }
+  .workspace-brand small, .user-name, .sidebar > .el-divider, .side-resizer, .usage-card { display: none; }
+  .head-btns { flex: none; gap: 3px; padding: 0; border: none; }
+  .usage-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin-left: auto;
+    padding: 6px 8px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--fg-dim);
+    font-size: 12px;
+  }
+  .usage-toggle::after {
+    content: '';
+    width: 5px;
+    height: 5px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+  .usage-toggle[aria-expanded="true"] { color: var(--accent-hover); background: var(--accent-soft); }
+  .usage-toggle[aria-expanded="true"]::after { transform: translateY(1px) rotate(225deg); }
+  .usage-card.expanded { display: block; margin-top: 10px; }
+  .projects-page .sidebar .side-nav { flex-flow: row wrap; gap: 4px; margin: 10px 0 0; }
+  .side-nav .nav-item { flex: 1 0 auto; justify-content: center; gap: 6px; width: auto; padding: 7px 6px; font-size: 12px; }
+  .main { padding: 20px clamp(12px, 3vw, 20px); scrollbar-gutter: auto; }
+  .add-member-row > .grow { flex-basis: 100%; }
+}
+@media (max-width: 600px) {
+  .side-nav .nav-item { flex: 1 0 30%; gap: 4px; padding-inline: 3px; }
+}
+@media (max-width: 340px) {
+  .workspace-brand { gap: 4px; font-size: 13px; }
+  .side-head { gap: 4px; }
+  .head-btns { gap: 0; }
+}
+
+@media (max-height: 700px) {
+  .main { padding-block: 16px; }
+  .projects-heading { padding-bottom: 12px; margin-bottom: 14px; }
+  .projects-heading h1 { font-size: 23px; margin-block: 4px; }
+  .toolbar { margin-bottom: 12px; }
+  .project-table :deep(th.el-table__cell) { padding-block: 9px; }
+  .project-table :deep(td.el-table__cell) { padding-block: 11px; }
+  .usage-card { --el-card-padding: 11px; }
+  .usage-title, .usage-row, .usage-bar { margin-bottom: 7px; }
+  .usage-divider { margin-block: 9px; }
+}
+@media (min-width: 761px) and (max-height: 700px) {
+  .sidebar { padding: 16px 14px; }
+  .projects-page .sidebar .side-head { gap: 10px; padding-bottom: 10px; }
+  .head-btns { padding-bottom: 8px; }
+  .user-name { padding-block: 6px; }
+  .projects-page .sidebar .side-nav { gap: 3px; margin-block: 9px 14px; }
+  .nav-item { padding-block: 8px; }
+  .sidebar > .el-divider { margin-bottom: 12px; }
+}
+@media (max-height: 520px) {
+  .page-eyebrow { display: none; }
+  .projects-heading h1 { margin-top: 0; }
+}
+@media (max-height: 480px) {
+  .main { padding-block: 8px; }
+}
+@media (max-width: 760px) and (max-height: 520px) {
+  .sidebar { padding-block: 6px; }
+  .projects-page .sidebar .side-nav { margin-top: 6px; }
+  .side-nav .nav-item { padding-block: 5px; }
+}
+@media (min-width: 480px) and (max-width: 600px) and (max-height: 520px) {
+  .side-nav .nav-item { flex-basis: auto; }
+  .side-nav .nav-icon { display: none; }
 }
 
 </style>

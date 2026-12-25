@@ -50,6 +50,14 @@ describe('real child-agent selection controls', () => {
     expect(display(1)).toBe('模型默认（低）');
   });
 
+  it('exposes the complete name of a selected model when the field truncates it', async () => {
+    const worker = { ...providers[0].models[1], name: 'custom-deployment-'.repeat(6) };
+    await mount({ providers: [{ ...providers[0], models: [worker] }], modelId: worker.id });
+    expect(selectors()[0].title).toBe(`供应商 · ${worker.name}`);
+    await open(0); await choose('跟随主智能体');
+    expect(selectors()[0].title).toBe('');
+  });
+
   it('selects a fixed model and effort, then restores inheritance for both', async () => {
     await mount();
     await open(0); await choose('供应商 · 子模型');

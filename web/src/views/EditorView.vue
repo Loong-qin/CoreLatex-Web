@@ -103,7 +103,7 @@
       <!-- 中央编辑区：右缘概览条（兼滚动条）标注审阅块/错误警告/选中词/光标与视口位置 -->
       <section class="center" :inert="overlayVisible ? true : null">
         <EditorToolbar />
-        <ChangesetBar />
+        <div class="review-region"><ChangesetBar /></div>
         <div class="editor-host">
           <div class="editor-surface">
             <VisualView v-if="store.viewMode === 'visual'" />
@@ -436,10 +436,9 @@ function onPaneKey(e, which) {
   if (!['ArrowUp', 'ArrowDown', 'Home'].includes(e.key)) return;
   e.preventDefault();
   if (e.key === 'Home') { resetSidePanes(); return; }
-  const height = rowEl.value?.getBoundingClientRect().height || 720;
-  const min = Math.min(30, PANE_MIN_PX / height * 100);
-  const current = which === 'top' ? sideTopPct.value : sideTopPct.value + sideMidPct.value;
-  const next = sidePanesFromDrag(which, current + (e.key === 'ArrowDown' ? 3 : -3), { top: sideTopPct.value, mid: sideMidPct.value }, { top: min, mid: min, outline: min });
+  const { panes, mins } = sidePaneMetrics(e.currentTarget);
+  const current = which === 'top' ? panes.top : panes.top + panes.mid;
+  const next = sidePanesFromDrag(which, current + (e.key === 'ArrowDown' ? 3 : -3), panes, mins);
   sideTopPct.value = next.top; sideMidPct.value = next.mid;
   localStorage.setItem('corelatex.sideTopPct', String(next.top));
   localStorage.setItem('corelatex.sideMidPct', String(next.mid));
@@ -448,22 +447,35 @@ function onPaneKey(e, which) {
 // 左侧栏上下拖动：让位优先级按用户指定——大纲最次要、工作空间次之（上分隔条下压
 // 优先压缩大纲、大纲到底后才收缩工作空间；下分隔条上收只动工作空间、文件树不动）。
 // 面板最小值按标题行像素折算——任何面板都能折叠到只剩标题条。细节见 sidePanesFromDrag
-const PANE_MIN_PX = 36; // 面板标题行高度(padding 8×2 + 标题行)，折叠下限
+const PANE_MIN_PX = 36;
+function sidePaneMetrics(splitter) {
+  // Use unscaled CSS pixels for header limits and exclude both separators.
+  const panel = splitter.parentElement;
+  const height = panel.clientHeight - 2 * splitter.offsetHeight;
+  const min = Math.min(30, PANE_MIN_PX / (height > 0 ? height : 720) * 100);
+  const mins = { top: min, mid: min, outline: min };
+  const panes = { top: sideTopPct.value, mid: sideMidPct.value };
+  // Flex may already have constrained a saved ratio after a resize or zoom.
+  if (height > 0) {
+    const [tree, workspace] = panel.querySelectorAll('.pane');
+    panes.top = tree.offsetHeight / height * 100;
+    panes.mid = workspace.offsetHeight / height * 100;
+  }
+  return { panes, mins };
+}
 function startVDrag(e, which) {
   e.preventDefault();
   stopPanelDrag?.();
   const splitter = e.currentTarget;
-  const panel = splitter.parentElement;
-  const rect = panel.getBoundingClientRect();
-  if (!rect.height) return;
-  // 像素下限换算成百分比随窗口高度自适应；面板隐藏(高 0)时回落 5% 防除零
-  const minPct = rect.height > 0 ? (PANE_MIN_PX / rect.height) * 100 : 5;
-  const mins = { top: minPct, mid: minPct, outline: minPct };
+  const { panes, mins } = sidePaneMetrics(splitter);
+  const height = splitter.parentElement.getBoundingClientRect().height - 2 * splitter.getBoundingClientRect().height;
+  if (height <= 0) return;
+  const start = which === 'top' ? panes.top : panes.top + panes.mid;
   try { splitter.setPointerCapture(e.pointerId); } catch {}
   document.body.classList.add('row-resizing');
   const onMove = (ev) => {
-    const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-    const next = sidePanesFromDrag(which, pct, { top: sideTopPct.value, mid: sideMidPct.value }, mins);
+    const pct = start + (ev.clientY - e.clientY) / height * 100;
+    const next = sidePanesFromDrag(which, pct, panes, mins);
     sideTopPct.value = next.top;
     sideMidPct.value = next.mid;
   };
@@ -823,12 +835,13 @@ onBeforeUnmount(() => {
 .side-viewport { position: relative; flex: 1 1 0; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
 .side-body { flex: 1 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .tree-panel-cache { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-.side-panel .pane { flex: 0 0 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.side-panel .pane { flex: 0 1 auto; min-height: min(36px, 30%); overflow: hidden; display: flex; flex-direction: column; container: project-pane / size; }
 .h-splitter { height: 5px; cursor: row-resize; background: var(--bg); flex: none; touch-action: none; position: relative; z-index: 5; }
 .h-splitter::before { content: ''; position: absolute; inset: -4px 0; }
 .h-splitter:hover, .h-splitter:active, .h-splitter:focus-visible { background: var(--accent); }
 :global(body.row-resizing) { user-select: none; cursor: row-resize; }
-.center { flex: 1 1 auto; width: auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
+.center { flex: 1 1 auto; width: auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); container: editor-center / size; }
+.review-region { flex: none; max-height: 44%; overflow-y: auto; scrollbar-width: thin; }
 .editor-host { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .editor-surface { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; }
 .editor-surface > .code-editor, .editor-surface > .visual-view { flex: 1 1 auto; min-width: 0; }
@@ -892,6 +905,15 @@ onBeforeUnmount(() => {
 @media (max-width: 760px) {
   .proj-name-icon { display: none; }
   .collab-chip { background: transparent; border: none; padding: 0; }
+  .badge { padding-inline: 5px; }
+  .proj-name { min-width: 0; }
+}
+@media (max-height: 650px) {
+  .topbar { min-height: 46px; padding-block: 5px; }
+  .icon-rail { padding-top: 5px; gap: 3px; }
+  .rail-workspaces { margin-top: 4px; padding-block: 5px; gap: 5px; }
+  .side-heading { min-height: 34px; padding-block: 2px; }
+  .overlay-panel { inset-block: 6px; }
 }
 
 </style>

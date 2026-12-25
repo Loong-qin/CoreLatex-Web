@@ -572,6 +572,32 @@ code { color:var(--accent); }
 .selection-bar { color: var(--accent-hover); }
 .empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 22px 8px; color: var(--fg-muted); letter-spacing: .01em; }
 .empty-glyph { font-size: 22px; color: color-mix(in srgb, var(--accent) 45%, var(--fg-muted)); opacity: .8; }
+@container project-pane (max-width: 290px) {
+  .panel-head { gap: 4px; padding-inline: 6px; }
+  .panel-head h4 { white-space: nowrap; }
+  .head-actions { gap: 1px; }
+  .head-actions .icon-btn { width: 24px; padding-inline: 0; }
+  .ws-row { gap: 4px; }
+}
+@container project-pane (max-width: 245px) {
+  .head-glyph, .workspace-size { display: none; }
+  .head-actions .icon-btn { width: 22px; }
+}
+@container project-pane (max-width: 215px) {
+  .panel-head, .selection-bar { flex-wrap: wrap; }
+  .head-actions { flex: 1; justify-content: space-between; }
+  .head-actions .icon-btn { flex: 1; min-width: 18px; }
+  .selection-bar .el-button { padding-inline: 4px; }
+}
+@container project-pane (max-height: 160px) {
+  .panel-head { padding-block: 5px; }
+  .empty { padding-block: 8px; }
+  .hint { margin-bottom: 4px; }
+}
+@container project-pane (max-height: 95px) {
+  .workspace-panel { overflow-y: auto; scrollbar-width: thin; }
+  .workspace-body { flex: 1 0 45px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .ws-row, .chevron, .icon-btn, .more-btn, .file-menu, .dir-drop-hint { transition: none; }
 }

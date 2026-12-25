@@ -64,7 +64,7 @@
     <div
       v-if="selBubble"
       class="sel-bubble"
-      :style="{ left: selBubble.left + 'px', top: selBubble.top + 'px' }"
+      :style="{ '--selection-left': selBubble.left + 'px', '--selection-top': selBubble.top + 'px' }"
       @mousedown.prevent
     >
       <button class="sel-bubble-btn" title="针对选中内容添加批注" @click="addReviewFromBubble">添加批注</button>
@@ -1301,6 +1301,8 @@ onBeforeUnmount(() => {
 /* 审阅模式选区浮层：添加批注入口 */
 .sel-bubble {
   position: absolute;
+  left: clamp(0px, var(--selection-left), 100% - 78px);
+  top: clamp(0px, var(--selection-top), 100% - 44px);
   z-index: 30;
 }
 .sel-bubble-btn {
@@ -1331,6 +1333,19 @@ onBeforeUnmount(() => {
 .offline-banner::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); flex: none; }
 .sel-bubble-btn { background-image: var(--accent-gradient); color: var(--on-accent); border-radius: 8px; font-weight: 600; letter-spacing: .01em; box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 30%, transparent); }
 .sel-bubble-btn:hover { background-image: var(--accent-gradient-hover); filter: none; }
+.tab { flex: none; max-width: min(340px, 80%); }
+.tab-name { overflow: hidden; text-overflow: ellipsis; }
+.tab-close { flex: none; }
+.recovery-banner, .offline-banner { max-height: 30%; overflow: auto; overflow-wrap: anywhere; }
+.placeholder { padding: 10px; justify-content: safe center; text-align: center; overflow: auto; overflow-wrap: anywhere; }
+@container editor-center (max-width: 480px) {
+  .tab { gap: 4px; padding-inline: 8px; }
+  .recovery-banner { gap: 5px; padding: 5px 8px; }
+  .recovery-banner button { padding-inline: 7px; }
+}
+@container editor-center (max-height: 480px) {
+  .tab { padding-block: 4px; min-height: 30px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .tab, .tab-close, .error-placeholder button { transition: none; }
 }
