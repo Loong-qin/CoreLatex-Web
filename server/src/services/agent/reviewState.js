@@ -5,8 +5,10 @@ import { getDb } from '../../db.js';
 import { getJwtSecret, projectDir } from '../../config.js';
 import { safeJoin, HttpError, isUtf8Text } from '../../util.js';
 import { transportManualChanges, reconstructLegacyReviewBase } from './reviewProvenance.js';
+import { isReviewAssetPath } from './fileReview.js';
 
 export function pendingTextReviews(projectId, filePath) {
+  if (isReviewAssetPath(filePath)) return [];
   return getDb().prepare(`SELECT cf.id,cf.changeset_id,cf.before_content,cf.after_content FROM changeset_files cf
     JOIN changesets c ON c.id = cf.changeset_id
     WHERE c.project_id = ? AND cf.file_path = ? AND cf.status = 'pending' AND cf.applied = 1 AND cf.content_encoding = 'utf8'

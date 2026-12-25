@@ -45,7 +45,7 @@ test('write and copy chains compare staged content while preserving the original
   assert.equal(fs.readFileSync(path.join(ctx.projectDir,'main.tex'),'utf8'),'human\n');
 });
 
-test('binary copies stay staged, support acceptance and conflict-safe rollback without text baselines', async () => {
+test('binary copies require individual approval and a stale approval never overwrites a newer file', async () => {
   const ctx=fixture();
   const before=Buffer.from([0,255,1,2]), after=Buffer.from([0,254,3,4,5]);
   fs.writeFileSync(path.join(ctx.projectDir,'figure.png'),before);
@@ -55,18 +55,24 @@ test('binary copies stay staged, support acceptance and conflict-safe rollback w
   assert.deepEqual(fs.readFileSync(path.join(ctx.projectDir,'figure.png')),before);
   const first=changes.createChangeset({projectId:ctx.project.id,files:ctx.changesetBuffer});
   assert.equal(changes.getChangeset(first.id).files[0].binary,true);
-  assert.deepEqual(changes.getFileDiff(first.id,'figure.png'),{proposalRevision:0,binary:true,before:null,after:null,patch:'',beforeBytes:4,afterBytes:5});
-  changes.acceptChangeset(first.id);
+  const { reviewedContentHash, ...diff } = changes.getFileDiff(first.id,'figure.png');
+  assert.deepEqual(diff,{proposalRevision:0,fileReview:'replace',applied:false,binary:true,before:null,after:null,patch:'',beforeBytes:4,afterBytes:5});
+  assert.match(reviewedContentHash, /^[0-9a-f]{64}$/);
+  assert.throws(() => changes.acceptChangeset(first.id), { status: 409 });
+  changes.acceptChangeset(first.id, 'figure.png', diff.proposalRevision, reviewedContentHash, false, true);
   assert.deepEqual(fs.readFileSync(path.join(ctx.projectDir,'figure.png')),after);
   assert.equal(changes.getReviewBase(ctx.project.id,'figure.png'),null);
   const second=changes.createChangeset({projectId:ctx.project.id,files:[{path:'figure.png',before:after.toString('base64'),after:before.toString('base64'),encoding:'base64'}]});
-  changes.applyChangeset(second.id);
-  changes.revertChangeset(second.id);
+  assert.equal(changes.applyChangeset(second.id).applied, 0);
+  assert.deepEqual(fs.readFileSync(path.join(ctx.projectDir,'figure.png')),after);
+  changes.revertChangeset(second.id, 'figure.png', 0);
   assert.deepEqual(fs.readFileSync(path.join(ctx.projectDir,'figure.png')),after);
   const third=changes.createChangeset({projectId:ctx.project.id,files:[{path:'figure.png',before:after.toString('base64'),after:before.toString('base64'),encoding:'base64'}]});
-  changes.applyChangeset(third.id);
+  const shown = changes.getFileDiff(third.id, 'figure.png');
   fs.writeFileSync(path.join(ctx.projectDir,'figure.png'),Buffer.from([22]));
-  assert.throws(()=>changes.revertChangeset(third.id),error=>error.status===409);
+  assert.throws(() => changes.acceptChangeset(third.id, 'figure.png', shown.proposalRevision, shown.reviewedContentHash, false, true), { status: 409 });
+  changes.revertChangeset(third.id, 'figure.png', shown.proposalRevision);
+  assert.deepEqual(fs.readFileSync(path.join(ctx.projectDir, 'figure.png')), Buffer.from([22]));
 });
 
 test('legacy text bytes survive reads, edits and a binary copy through review', async () => {
@@ -85,7 +91,10 @@ test('legacy text bytes survive reads, edits and a binary copy through review', 
   assert.equal(result.error, undefined);
   assert.equal(ctx.changesetBuffer[0].encoding, 'base64');
   const proposal = changes.createChangeset({ projectId: ctx.project.id, files: ctx.changesetBuffer });
-  changes.acceptChangeset(proposal.id);
+  const shown = changes.getFileDiff(proposal.id, 'copy.tex');
+  assert.equal(shown.fileReview, 'add');
+  assert.equal(fs.existsSync(path.join(ctx.projectDir, 'copy.tex')), false);
+  changes.acceptChangeset(proposal.id, 'copy.tex', shown.proposalRevision, shown.reviewedContentHash, false, true);
   assert.deepEqual(fs.readFileSync(path.join(ctx.projectDir, 'copy.tex')), bytes);
 });
 

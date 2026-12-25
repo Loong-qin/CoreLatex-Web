@@ -4,7 +4,7 @@
 const SPECS = {
   list_files: ['files', '列出文件'], read_file: ['read', '读取文件'],
   read_workspace: ['files', '查看工作区'], view_image: ['image', '查看图像'],
-  write_file: ['edit', '写入文件'], edit_file: ['edit', '修改文件'],
+  write_file: ['edit', '写入文件'], edit_file: ['edit', '修改文件'], delete_file: ['edit', '提请删除文件'],
   copy_to_project: ['edit', '复制到项目'], run_in_workspace: ['command', '运行命令'],
   get_document_context: ['context', '获取文档上下文'], read_skill: ['skill', '读取技能'],
   run_skill_script: ['command', '运行技能脚本'], compile_and_preview: ['compile', '编译并预览'],
@@ -85,6 +85,9 @@ export function buildToolDisplay(name, input = {}, output, { meta = {}, images =
   const out = output && typeof output === 'object' ? output : {};
   const body = typeof output === 'string' ? output : out.text ?? out.content ?? '';
   const file = input.path || input.targetPath || out.path;
+  if (name === 'delete_file' && (out.scope === 'workspace' || String(file || '').startsWith('_workspace/'))) {
+    d.title = '删除工作区文件';
+  }
   field('文件', file);
   if (name === 'run_in_workspace' && input.workspaceTex) field('工作区编译入口', input.workspaceTex);
   if (name === 'copy_to_project') field('来源', input.workspacePath);
@@ -165,6 +168,30 @@ export function buildToolDisplay(name, input = {}, output, { meta = {}, images =
       break;
     }
     case 'edit': {
+      if (name === 'delete_file') {
+        if (out.scope === 'workspace' && out.changed === true && out.applied === true) {
+          d.outcome = 'applied';
+          d.summary = '已删除工作区文件';
+          field('位置', '智能体工作区');
+        } else if (out.scope !== 'workspace' && out.staged === true) {
+          d.outcome = out.changed === false ? 'no-change' : 'staged';
+          d.summary = out.changed === false ? '已有待审删除提案，未重复提交' : '已暂存删除提案，等待审核';
+          d.notice = '提交时仍保留正式文件。只有用户审核通过后才会删除。';
+          field('类型', out.binary ? '二进制文件' : '文本文件');
+        } else d.summary = '删除结果待核对';
+        field('大小', Number.isSafeInteger(out.bytes) ? `${out.bytes} 字节` : undefined);
+        break;
+      }
+      if (out.scope === 'project' && out.staged && (out.fileReview === 'add' || out.fileReview === 'replace')) {
+        const replace = out.fileReview === 'replace';
+        d.outcome = out.changed === false ? 'no-change' : 'staged';
+        d.summary = out.changed === false ? '已有待审资源提案，未重复提交'
+          : replace ? '已暂存资源替换提案，等待审核' : '已暂存资源新增提案，等待审核';
+        d.notice = replace ? '审核通过前保留原文件。请在审核窗口对照替换前后的版本。'
+          : '审核通过后才会加入正式项目。请在审核窗口核对新增文件。';
+        field('位置', '项目文件');
+        break;
+      }
       d.outcome = out.applied ? 'applied' : out.staged ? 'staged' : out.changed ? 'restored' : 'no-change';
       d.summary = { applied: '已写入工作区', staged: '执行时已暂存修改', restored: '暂存修改已恢复到原始版本', 'no-change': '内容相同，未产生修改' }[d.outcome];
       field('位置', out.scope === 'workspace' ? '智能体工作区' : '项目文件');

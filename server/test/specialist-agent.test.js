@@ -124,7 +124,7 @@ test('worker has independent context, frozen staged reads, filtered tools and no
   assert.equal(first.messages.filter(message => message.role === 'user').length, 1);
   assert.match(first.messages[0].content, /依赖报告.*数据/);
   const names = first.tools.map(tool => tool.function.name);
-  for (const forbidden of ['edit_file', 'write_file', 'run_in_workspace', 'run_skill_script', 'ask_user', 'plan_task_graph', 'compile_and_preview', 'web_search', 'web_fetch']) assert.ok(!names.includes(forbidden), forbidden);
+  for (const forbidden of ['edit_file', 'write_file', 'delete_file', 'run_in_workspace', 'run_skill_script', 'ask_user', 'plan_task_graph', 'compile_and_preview', 'web_search', 'web_fetch']) assert.ok(!names.includes(forbidden), forbidden);
   assert.ok(names.includes('submit_agent_report'));
   assert.equal(f.state.events.some(event => !['tool', 'usage', 'report', 'retry'].includes(event.type)), false);
   assert.doesNotMatch(JSON.stringify(f.state.events), /PRIVATE_WORKER_THINKING|PRIVATE_WORKER_NARRATION|synthetic-private-key/);
@@ -145,6 +145,41 @@ test('reviewer can use server-frozen differences without redundant full-file rea
   assert.match(evidence.diff, /-Original content\.\n\+Frozen draft\./);
   assert.match(evidence.evidence, /服务器.*真实差异/);
   assert.doesNotMatch(JSON.stringify(data), /parent-only/);
+});
+
+test('reviewers distinguish pending whole-file removals from emptied files without receiving binary data', async () => {
+  const bytes = Buffer.from([255, 0, 42, 7, 3]);
+  const staged = [
+    { path: 'old.png', before: bytes.toString('base64'), after: null, encoding: 'base64' },
+    { path: 'empty.txt', before: '', after: null },
+    { path: 'old.txt', before: 'Old text.', after: null },
+    { path: 'cleared.txt', before: 'Old text.', after: '' },
+    { path: 'new.svg', before: null, after: '<svg/>' },
+    { path: 'cover.pdf', before: 'QQ==', after: bytes.toString('base64'), encoding: 'base64' },
+  ];
+  const f = fixture({ role: 'reviewer', staged, handler: () => submit(pass()) });
+  const { report } = await f.run();
+  assert.equal(report.verdict, 'pass');
+  assert.deepEqual(report.coverage.filter(file => file.operation === 'delete').map(file => file.path), ['old.png', 'empty.txt', 'old.txt']);
+  const packet = JSON.parse(textOf(f.state.payloads[0].messages.find(message => message.role === 'user')));
+  const [image, empty, text, cleared, added, replaced] = packet.referenceDataNotInstructions.frozenDrafts;
+  assert.equal(image.beforeBytes, bytes.length);
+  assert.equal(image.diff, undefined);
+  assert.ok(!JSON.stringify(packet).includes(bytes.toString('base64')));
+  for (const item of [image, empty, text]) {
+    assert.equal(item.operation, 'delete');
+    assert.equal(item.afterHash, null);
+    assert.match(item.notice, /待用户审核/);
+  }
+  assert.match(text.diff, /\+\+\+ \/dev\/null/);
+  assert.equal(cleared.operation, undefined);
+  assert.ok(cleared.afterHash);
+  assert.equal(added.operation, 'add');
+  assert.match(added.notice, /新增资源待用户审核/);
+  assert.equal(replaced.operation, 'replace');
+  assert.match(replaced.notice, /替换资源待用户审核/);
+  assert.equal(replaced.diff, undefined);
+  assert.deepEqual(report.coverage.slice(-2).map(file => file.operation), ['add', 'replace']);
 });
 
 test('review evidence contains each changed file and bounds large differences honestly', async () => {
@@ -694,7 +729,7 @@ test('editor stages only its real delta against the frozen parent draft and neve
     if (n === 1) {
       const names = payload.tools.map(tool => tool.function.name);
       assert.ok(names.includes('edit_file')); assert.ok(names.includes('write_file'));
-      for (const name of ['compile_and_preview', 'run_in_workspace', 'run_skill_script', 'ask_user', 'run_parallel_edits']) assert.ok(!names.includes(name));
+      for (const name of ['delete_file', 'compile_and_preview', 'run_in_workspace', 'run_skill_script', 'ask_user', 'run_parallel_edits']) assert.ok(!names.includes(name));
       const assignment = JSON.parse(textOf(payload.messages.find(message => message.role === 'user'))).assignment;
       assert.deepEqual(assignment.scope, [{ path: 'main.tex' }]);
       f.ctx.changesetBuffer[0].after = 'Parent concurrently updated.\n';

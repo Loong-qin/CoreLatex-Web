@@ -154,6 +154,9 @@ async function doPreviewCompile({ project, user, engine, texVersion, staged, sig
     if (target !== shadow && !target.startsWith(shadow + path.sep)) continue;
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.rmSync(target, { force: true });
+    // Deletion is previewed only in this isolated tree. An empty file would
+    // still satisfy TeX's file-existence checks and hide a broken dependency.
+    if (item.after === null) continue;
     fs.writeFileSync(target, Buffer.from(item.after ?? '', item.encoding === 'base64' ? 'base64' : 'utf8'));
   }
 

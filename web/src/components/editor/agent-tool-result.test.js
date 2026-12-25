@@ -23,6 +23,13 @@ beforeEach(() => {
 afterEach(() => { mounts.splice(0).forEach(({ app, host }) => { app.unmount(); host.remove(); }); });
 
 describe('readable tool cards and immutable images', () => {
+  it('labels successful workspace deletions separately from writes', async () => {
+    const { host } = await mount({ version: 1, kind: 'edit', outcome: 'applied', summary: '已删除工作区文件' }, { row: { name: 'delete_file' } });
+    expect(host.textContent).toContain('执行时已删除');
+    expect(host.textContent).not.toContain('已写入');
+    expect(host.querySelector('.tool-diff')).toBeNull();
+  });
+
   it('loads only when visible, uses authenticated API paths, and keeps technical details collapsed', async () => {
     const { host, props } = await mount({ version: 1, kind: 'compile', summary: '已读取 2 页', images }, { active: false });
     expect(api.raw).not.toHaveBeenCalled(); expect(host.querySelector('details').open).toBe(false);

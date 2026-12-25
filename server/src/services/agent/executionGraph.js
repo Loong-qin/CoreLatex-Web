@@ -1,3 +1,5 @@
+import { isWorkspaceDeletionPath } from './deletePolicy.js';
+
 // A projection of observed execution events, independent of scheduling gates.
 // It never plans work or calls a model. Full tool results remain in the timeline.
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
@@ -5,7 +7,8 @@ const SKIP = new Set(['report_progress', 'submit_agent_report']);
 const TYPES = {
   list_files: ['context', '读取上下文'], read_file: ['context', '读取上下文'], read_workspace: ['context', '读取上下文'],
   get_document_context: ['context', '读取上下文'], view_image: ['context', '查看图像'], read_skill: ['context', '读取技能'],
-  edit_file: ['edit', '修改文件'], write_file: ['edit', '修改文件'], copy_to_project: ['edit', '复制到项目'], run_parallel_edits: ['edit', '并行编辑'],
+  edit_file: ['edit', '修改文件'], write_file: ['edit', '修改文件'], delete_file: ['edit', '提请删除文件'],
+  copy_to_project: ['edit', '复制到项目'], run_parallel_edits: ['edit', '并行编辑'],
   web_search: ['research', '联网检索'], web_fetch: ['source', '读取来源正文'],
   compile_and_preview: ['verify', '编译与预览'], run_in_workspace: ['command', '运行命令'], run_skill_script: ['command', '运行技能脚本'],
   plan_task_graph: ['planning', '安排专项协作'], run_agent_graph: ['collaboration', '执行专项协作'], ask_user: ['waiting', '等待用户回答'],
@@ -76,7 +79,9 @@ export function createExecutionGraph({ task = '', onChange = () => {}, now = Dat
   function startTool(event, implicit = false) {
     const key = callKey(event, true);
     if (open.has(key) || completedCalls.has(key) || terminal() || SKIP.has(event.name)) return key;
-    const [phase, label] = TYPES[event.name] || ['external', event.name?.startsWith('mcp__') ? '执行外部工具' : '执行工具'];
+    const [phase, label] = event.name === 'delete_file' && isWorkspaceDeletionPath(event.input?.path)
+      ? ['edit', '删除工作区文件']
+      : TYPES[event.name] || ['external', event.name?.startsWith('mcp__') ? '执行外部工具' : '执行工具'];
     let item = event.executionId ? node(`agent-${event.executionId}`) : null;
     if (event.executionId && !item) return key; // No synthetic worker without a real start.
     if (!item) {

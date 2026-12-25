@@ -1,6 +1,6 @@
 import { workflowGate } from './gates.js';
+import { EDIT_TOOLS } from './editTools.js';
 const CONTEXT_TOOLS = new Set(['list_files', 'read_file', 'read_workspace', 'get_document_context', 'view_image']);
-const EDIT_TOOLS = new Set(['edit_file', 'write_file', 'copy_to_project', 'run_parallel_edits']);
 const SCRIPT_TOOLS = new Set(['run_in_workspace', 'run_skill_script', 'install_tex_packages', 'install_font']);
 const EXECUTE_TOOLS = new Set([...EDIT_TOOLS, ...SCRIPT_TOOLS]);
 const AUXILIARY_TOOLS = new Set(['plan_task_graph', 'report_progress', 'ask_user', 'read_skill']);
@@ -61,7 +61,7 @@ export function toolInvalidatesCompilation(name, effects) {
 
 export const WORKFLOW_GRAPH_PROMPT = '## 标准工作流程（始终启用）\n' +
   '直接解答可以直接回答。执行委托时读取必要的当前内容、执行并核验，无需规划工具。\n' +
-  '复用当前且仍可见的读取结果。仅修改已读范围，覆盖前读全。草稿冲突时分别核对 read_file 的默认视图和 view="project"，用 write_file 的 rebase 参数合并并保留用户修改。\n' +
+  '复用当前且仍可见的读取结果。编辑正文仅修改已读范围，覆盖前读全。文本草稿冲突时分别核对 read_file 的默认视图和 view="project"，用 write_file 的 rebase 参数合并并保留用户修改。\n' +
   '来源核查需要实际原文，本地原始资料可用 read_file({path,purpose:"source"}) 读取。候选摘要和稿件本身只用于定位待核实的主张。\n' +
   '本轮正式排版文件有净改动时，用 compile_and_preview 核验当前暂存版本。编译后的读取、资料核查和排版检查沿用仍有效的结果，同版本换页可复用编译。任务范围允许改稿时，根据真实源码错误修正并复查。只读诊断报告实际结果。配额、服务或预览问题如实说明。相同输入反复失败时停止重试。';
 
@@ -178,7 +178,7 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
     },
     // Deterministic routing from actual operations; no planning model turn.
     observeToolIntent(name) {
-      if (name === 'edit_file' && !needsContext && !diagnosticReadOnly) {
+      if ((name === 'edit_file' || name === 'delete_file') && !needsContext && !diagnosticReadOnly) {
         needsContext = true;
         graph.scenario = 'edit'; graph.label = SCENARIOS.edit;
         skipUnused('context', true); skipUnused('edit', true); skipUnused('verify', true);
@@ -240,7 +240,7 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
         revision++;
         // Same-content writes and workspace-only writes do not create a gate.
         if (changedPaths.some(value => RENDER_PATH.test(value))) {
-          node('verify').status = 'pending'; node('verify').detail = '正式文件已修改，等待编译最新暂存版本';
+          node('verify').status = 'pending'; node('verify').detail = '项目变更已暂存，等待编译最新暂存版本';
         }
       }
       // Scripts are not a sandbox and may write before returning an error.

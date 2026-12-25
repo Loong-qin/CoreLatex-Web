@@ -3,6 +3,7 @@ import { filterMeaningfulChanges } from './changesets.js';
 import { projectEvidenceHash, rememberWorkspaceReads } from './tools.js';
 import { scanFileChanges } from './fileState.js';
 import { toolInvalidatesCompilation } from './workflowGraph.js';
+import { EDIT_TOOLS, COLLABORATION_WRITE_TOOLS, isWorkspaceEdit } from './editTools.js';
 import { assessExecutionClaims } from './executionEvidence.js';
 import { workspaceBuildLogOutcome } from './workspaceBuildClaims.js';
 import { isContextLimitError } from './requestRetry.js';
@@ -14,9 +15,8 @@ import { freshnessNote, visibleModelError } from './runState.js';
 import { takeoverMessage } from './specialistRunner.js';
 
 export const COMPILATION_TOOLS = new Set(['compile_and_preview']);
-export const EDIT_TOOLS = new Set(['edit_file', 'write_file', 'copy_to_project', 'run_parallel_edits']);
+export { EDIT_TOOLS, COLLABORATION_WRITE_TOOLS };
 export const REVIEW_STATUS_SIDE_EFFECTS = new Set(['compile_and_preview', 'run_in_workspace', 'run_skill_script', 'install_font', 'install_tex_packages']);
-export const COLLABORATION_WRITE_TOOLS = new Set(['edit_file', 'write_file', 'copy_to_project', 'run_parallel_edits', 'run_in_workspace', 'run_skill_script']);
 export const WEB_SOURCE_TOOLS = new Set(['web_search', 'web_fetch']);
 
 const LOCAL_REPLACEMENT_CHARACTERS = 4000;
@@ -27,7 +27,10 @@ function relevantVerificationEvidence(kinds, facts, workspaceCompiledPaths, work
   const payload = {};
   if (kinds.has('edit')) {
     payload.changed = [...(facts.changedPaths || [])].sort();
+    payload.pendingDeletions = [...(facts.pendingDeletionPaths || [])].sort();
+    payload.pendingAssets = [...(facts.pendingAssetPaths || [])].sort();
     payload.workspace = [...(facts.workspacePaths || [])].sort();
+    payload.workspaceDeletions = [...(facts.workspaceDeletionPaths || [])].sort();
   }
   if (kinds.has('compile')) {
     payload.compileSucceeded = Boolean(facts.compileSucceeded);
@@ -110,7 +113,7 @@ export function buildVerificationCorrectionNote({
         : (changedPaths.length === 0
             ? '若用户要求实际改稿且现稿确有缺项，请立即调用相应编辑工具（edit_file / write_file / copy_to_project）完成修改后再回答；若本轮仅做只读核验、汇报此前轮次或现稿中已有的修改状态，请显式写明归属（如「核对现稿可见…已落实」「此前轮次已完成修复，本轮经核对确认一致」「当前正式文件中已包含修复版，本轮未改动正式文件」），避免在表格或要点中使用无归属的「已修改/已修复/已删除/已更新/已生效」。'
             : '仅可声明上述确有净改动的文件已修改，未改动文件请如实说明或先执行编辑。'))
-      + (hasApplied ? '暂存修改尚未写入正式磁盘前请勿声称「已写入磁盘/已应用到项目」；若是用户此前已批准并落盘的变更，请写明「您此前批准的变更已在现稿文件中生效」。' : '')
+      + (hasApplied ? '仅暂存的草稿不能声称已写入磁盘。正式文件删除、图片、PDF 和二进制资源的新增或替换须逐个审核。请说明已暂存，不要声称已生效或重复提交。工作区删除仅在工具返回 scope="workspace" 和 applied=true 时可报告成功。此前已经批准并落盘的变更请明确归属。' : '')
     : '';
 
   const readGuidance = hasRead
@@ -230,7 +233,10 @@ export function createTurnHandlers({
     if (fresh.length && (COLLABORATION_WRITE_TOOLS.has(toolCall.name) || COMPILATION_TOOLS.has(toolCall.name))) {
       return { block: true, reason: freshnessNote(fresh) + '本次操作尚未执行，请核对后重新决定。' };
     }
-    workflow.observeToolIntent(toolCall.name);
+    const workspaceEdit = isWorkspaceEdit(toolCall.name, args);
+    // Workspace editing still requires write access and passes read-only gates.
+    // It does not start a manuscript-edit route or consume a project repair.
+    if (!workspaceEdit) workflow.observeToolIntent(toolCall.name);
     const workflowBlock = workflow.beforeTool(toolCall.name, args);
     if (workflowBlock) {
       const attempt = ctx.executionRecovery.before(toolCall.name, args, {
@@ -243,7 +249,7 @@ export function createTurnHandlers({
       if (attempt.block) state.requestHandoff(attempt.block);
       return { block: true, reason: attempt.block?.reason || workflowBlock };
     }
-    if (collaboration && (COLLABORATION_WRITE_TOOLS.has(toolCall.name) || sourceTask)) {
+    if (collaboration && !workspaceEdit && (COLLABORATION_WRITE_TOOLS.has(toolCall.name) || sourceTask)) {
       stage.enter('planning', sourceTask ? '查证资料来源' : '分析修改范围与约束');
       const targetScope = args?.path
         ? [args.path]
@@ -284,7 +290,7 @@ export function createTurnHandlers({
     }
     const collaborationBlock = collaboration?.beforeTool(toolCall.name);
     if (collaborationBlock) return { block: true, reason: collaborationBlock };
-    if (COLLABORATION_WRITE_TOOLS.has(toolCall.name)) {
+    if (COLLABORATION_WRITE_TOOLS.has(toolCall.name) && !workspaceEdit) {
       const repairBlock = requestRuntime.beforeRepair();
       if (repairBlock) {
         state.requestHandoff(repairBlock);
@@ -406,6 +412,9 @@ export function createTurnHandlers({
       })),
       evidence: {
         changedPaths: [...facts.changedPaths].slice(0, 30),
+        pendingDeletionPaths: [...(facts.pendingDeletionPaths || [])].slice(0, 30),
+        pendingAssetPaths: [...(facts.pendingAssetPaths || [])].slice(0, 30),
+        workspaceDeletionPaths: [...(facts.workspaceDeletionPaths || [])].slice(0, 30),
         readPaths: [...facts.readPaths].slice(0, 30),
         compileSucceeded: facts.compileSucceeded,
         workspaceCompiledPaths: [...state.workspaceCompiledPaths.keys()].slice(0, 30),
@@ -579,16 +588,31 @@ export function createTurnHandlers({
         ? rememberWorkspaceReads(ctx, event.result?.details?.workspaceReadVersions)
         : [];
       if (succeeded && EDIT_TOOLS.has(event.toolName) && outcome?.changed === true) {
-        if (orchestrationPolicy.selectiveAnalysis && event.toolName === 'edit_file') {
+        if (orchestrationPolicy.selectiveAnalysis && event.toolName === 'edit_file' && outcome.scope === 'project') {
           const span = replacementSpan(start.input);
           const previous = state.editSpans.get(outcome.path) || { characters: 0, lines: 0 };
           state.editSpans.set(outcome.path, { characters: previous.characters + span.characters, lines: previous.lines + span.lines });
           state.editsCompletedInResponse.add(event.toolCallId);
         }
-        requestRuntime.commitRepair();
-        state.successfulEdits++;
+        if (outcome.scope === 'workspace') requestRuntime.releaseRepair();
+        else {
+          requestRuntime.commitRepair();
+          state.successfulEdits++;
+        }
         if (outcome.scope === 'project') state.compileSucceeded = false;
-        if (outcome.scope === 'workspace' && outcome.applied === true) state.workspacePaths.add(outcome.path);
+        if (outcome.scope === 'workspace' && outcome.applied === true) {
+          if (event.toolName === 'delete_file') {
+            // Deleted drafts are no longer available as recovery files.
+            state.workspacePaths.delete(outcome.path);
+            state.workspaceDeletionPaths.add(outcome.path);
+            state.readPaths.delete(outcome.path);
+            state.workspaceBuildLog = null;
+            workflow.invalidateWorkspaceSourceEvidence([outcome.path]);
+          } else {
+            state.workspacePaths.add(outcome.path);
+            state.workspaceDeletionPaths.delete(outcome.path);
+          }
+        }
       }
       if (!state.reviewStatusOnly && EDIT_TOOLS.has(event.toolName)) state.updateRunChanges();
       if (COMPILATION_TOOLS.has(event.toolName) && compilationToolInvoked) state.recordCompilation(compileEvidence, succeeded);

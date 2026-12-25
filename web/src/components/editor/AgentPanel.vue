@@ -526,12 +526,12 @@ function retryLastUserPrompt() {
   if (lastUserPromptText.value) sendRecoveryPrompt(lastUserPromptText.value);
 }
 const pendingProposalGroups = computed(() =>
-  groupPendingChangesetFiles(store.pendingChangesets).filter((group) => group.proposalIds.length > 0),
+  groupPendingChangesetFiles(store.pendingChangesets).filter((group) => group.proposalIds.length || group.fileReviews.length),
 );
 async function openPendingProposalReview() {
   const first = pendingProposalGroups.value[0];
   if (!first) return;
-  if (!first.binary && agent.settings?.agentConfig?.confirmBeforeApply !== true) {
+  if (!first.fileReviews.length && !first.binary && agent.settings?.agentConfig?.confirmBeforeApply !== true) {
     try {
       await store.applyProposalForReview(first.proposalIds, first.filePath);
       return;

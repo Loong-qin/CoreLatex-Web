@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { textChanges } from '../textEdits.js';
 import { flushProjectRooms } from '../../collab.js';
 import { isReservedName, isTextFile } from '../../util.js';
+import { stagedEntry } from './fileState.js';
 
 const clone = value => structuredClone(value);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -128,9 +129,10 @@ export function createParallelEditSession({ tasks, ctx, revision }) {
   if (ctx?.project?.id != null) flushProjectRooms(ctx.project.id, { strict: true });
   const root = rootFor(ctx), parentBuffer = clone(bufferFor(ctx));
   const files = [...new Set(parsed.flatMap(task => task.scope.map(item => item.path)))].map(file => {
+    const staged = stagedEntry(ctx, file);
+    if (staged?.after === null) fail('conflict', '文件已有待审核的删除提案，不能并行编辑：' + file);
     const disk = diskSnapshot(root, file);
     if (!isTextFile(file)) fail('encoding', '并行编辑只支持项目文本文件：' + file);
-    const staged = parentBuffer.find(item => item.path === file);
     if (staged && disk !== staged.before) fail('conflict', '正式文件已偏离草稿基线，请先核对用户修改再分派：' + file);
     if (staged && ((staged.encoding || 'utf8') !== 'utf8' || typeof staged.after !== 'string')) fail('encoding', '冻结草稿不是可编辑文本：' + file);
     const draft = staged ? staged.after : disk;
@@ -151,8 +153,10 @@ export function createParallelEditSession({ tasks, ctx, revision }) {
     ranges.push(range);
   }
   const readOverlay = new Map();
-  for (const entry of parentBuffer) if (typeof entry.after === 'string') {
-    readOverlay.set(entry.path, { path: entry.path, before: entry.after, after: entry.after, encoding: entry.encoding || 'utf8' });
+  for (const entry of parentBuffer) {
+    // Read-only deletions stay absent for every worker, even outside its edit scope.
+    if (entry.after === null) readOverlay.set(entry.path, entry);
+    else if (typeof entry.after === 'string') readOverlay.set(entry.path, { path: entry.path, before: entry.after, after: entry.after, encoding: entry.encoding || 'utf8' });
   }
   for (const file of files) if (file.draft !== null) {
     readOverlay.set(file.path, { path: file.path, before: file.draft, after: file.draft, encoding: 'utf8' });

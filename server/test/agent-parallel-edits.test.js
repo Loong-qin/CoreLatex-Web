@@ -126,6 +126,7 @@ test('tool preflight rejects an out-of-scope or cumulative range-breaking edit w
   assert.throws(() => call('edit_file', { path: '_workspace/a.tex', search: 'x', replace: 'y' }), code('scope'));
   assert.throws(() => call('write_file', { path: 'other.tex', content: 'oops' }), code('scope'));
   assert.throws(() => call('run_in_workspace', { command: 'anything' }), code('tool'));
+  assert.throws(() => call('delete_file', { path: 'main.tex' }), code('tool'));
   assert.equal(changesetBuffer[0].after, before);
   changesetBuffer[0].after = 'oops\ntwo\nthree';
   assert.throws(() => call('edit_file', { path: 'main.tex', search: 'two', replace: 'second' }), code('scope'));

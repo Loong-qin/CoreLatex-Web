@@ -1,6 +1,6 @@
 <template>
   <section class="file-preview" aria-label="文件预览">
-    <header class="preview-header">
+    <header v-if="!snapshotUrl" class="preview-header">
       <div class="preview-title">
         <span class="preview-icon">{{ kind === 'pdf' ? 'PDF' : kind === 'image' ? 'IMG' : kind === 'media' ? 'MEDIA' : 'FILE' }}</span>
         <div>
@@ -18,10 +18,10 @@
     <div v-else-if="error" class="preview-state error-state">
       <strong>文件预览失败</strong>
       <span>{{ error }}</span>
-      <button type="button" class="retry-button" @click="loadFile">重新加载</button>
+      <button v-if="!snapshotUrl" type="button" class="retry-button" @click="loadFile">重新加载</button>
     </div>
     <div v-else-if="kind === 'image'" class="image-stage">
-      <img :src="objectUrl" :alt="basename(path)" @error="error = '浏览器无法解码此图像格式'" />
+      <img :src="objectUrl" :alt="basename(path)" @load="snapshotState('ready')" @error="error = '浏览器无法解码此图像格式'" />
     </div>
     <div v-else-if="kind === 'pdf'" class="pdf-stage">
       <div class="pdf-toolbar">
@@ -34,13 +34,19 @@
       </div>
     </div>
     <div v-else-if="kind === 'media'" class="media-stage">
-      <video v-if="mediaType === 'video'" :src="mediaUrl" controls preload="metadata"></video>
-      <audio v-else :src="mediaUrl" controls preload="metadata"></audio>
+      <component :is="mediaType" :src="mediaUrl" controls preload="metadata"
+        @loadedmetadata="snapshotState('ready')" @error="snapshotUrl && (error = '浏览器无法解码此媒体格式')" />
     </div>
     <div v-else class="preview-state unsupported-state">
       <div class="file-badge">{{ extension || 'BIN' }}</div>
-      <strong>该文件无法在编辑器中修改</strong>
-      <span>可以下载原文件，或使用系统应用打开。</span>
+      <template v-if="snapshotUrl">
+        <span>此格式不支持在线预览，请下载快照核对。</span>
+        <a :href="objectUrl" :download="basename(path)">下载快照</a>
+      </template>
+      <template v-else>
+        <strong>该文件无法在编辑器中修改</strong>
+        <span>可以下载原文件，或使用系统应用打开。</span>
+      </template>
     </div>
   </section>
 </template>
@@ -55,7 +61,9 @@ import { loadPdf, renderPage } from '../../lib/pdfDocument.js';
 const props = defineProps({
   projectId: { type: [Number, String], required: true },
   path: { type: String, required: true },
+  snapshotUrl: String,
 });
+const emit = defineEmits(['snapshot-state']);
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.bmp', '.avif', '.ico']);
 const VIDEO_EXTS = new Set(['.mp4', '.webm', '.ogg', '.mov']);
@@ -85,7 +93,7 @@ const totalPages = ref(0);
 const projectContext = useProjectContext();
 const componentActive = ref(true);
 const active = computed(() => componentActive.value && (projectContext?.active.value ?? true));
-const mediaUrl = computed(() => projectFileUrl(props.projectId, props.path));
+const mediaUrl = computed(() => props.snapshotUrl ? objectUrl.value : projectFileUrl(props.projectId, props.path));
 let renderTask = null;
 let renderGeneration = 0;
 let renderChain = Promise.resolve();
@@ -93,6 +101,12 @@ let requestId = 0;
 let controller = null;
 let needsLoad = true;
 let disposed = false;
+
+function snapshotState(state) {
+  if (!props.snapshotUrl || disposed || !active.value || (state === 'ready' && error.value)) return;
+  emit('snapshot-state', props.snapshotUrl, state);
+}
+watch(error, message => { if (message) snapshotState('failed'); }, { flush: 'sync' });
 
 function destroyPdf(doc) { try { doc?.destroy()?.catch?.(() => {}); } catch {} }
 function clearResource() {
@@ -121,7 +135,10 @@ function renderPdfPage() {
     const task = rendered.task;
     if (!current()) { try { task.cancel(); } catch {} await task.promise.catch(() => {}); return; }
     renderTask = task;
-    try { await task.promise; }
+    try {
+      await task.promise;
+      if (current()) snapshotState('ready');
+    }
     catch (err) { if (current() && err?.name !== 'RenderingCancelledException') throw err; }
     finally { if (renderTask === task) renderTask = null; }
   });
@@ -137,17 +154,20 @@ async function loadFile() {
   error.value = '';
   if (disposed || !active.value) return;
   needsLoad = false;
-  // Unsupported files only need a download link. Media uses the browser's
-  // metadata/range requests rather than downloading a complete Blob.
-  if (kind.value === 'binary' || kind.value === 'media') return;
+  // 正常浏览项目时，媒体使用范围请求，未知格式按需下载。
+  // 审核时所有格式都只读取指定版本的快照，不能回退到当前磁盘文件。
+  if (!props.snapshotUrl && (kind.value === 'binary' || kind.value === 'media')) return;
+  snapshotState('loading');
   const pending = new AbortController(); controller = pending;
   const current = () => !disposed && id === requestId && !pending.signal.aborted;
   loading.value = true;
   try {
-    const response = await api.raw(`/api/projects/${props.projectId}/file?path=${encodeURIComponent(props.path)}`, { signal: pending.signal });
+    const url = props.snapshotUrl || `/api/projects/${props.projectId}/file?path=${encodeURIComponent(props.path)}`;
+    const response = await api.raw(url, { cache: 'no-store', signal: pending.signal });
     const blob = await response.blob();
     if (!current()) return;
     objectUrl.value = URL.createObjectURL(blob);
+    if (kind.value === 'binary') snapshotState('ready');
     if (kind.value === 'pdf') {
       const buffer = await blob.arrayBuffer();
       if (!current()) return;
@@ -170,7 +190,7 @@ async function loadFile() {
 function setPage(next) { page.value = Math.max(1, Math.min(totalPages.value || 1, next)); }
 function download() { downloadProjectFile(props.projectId, props.path); }
 
-watch(() => [props.projectId, props.path], loadFile, { immediate: true });
+watch(() => [props.projectId, props.path, props.snapshotUrl], loadFile, { immediate: true });
 watch(() => page.value, () => {
   if (kind.value === 'pdf' && !loading.value && active.value) renderPdfPage().catch(err => { error.value = err?.message || 'PDF 页面渲染失败'; });
 });

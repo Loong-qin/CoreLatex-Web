@@ -1,11 +1,11 @@
 import { fingerprint } from './collaborationContext.js';
 import { nonBlockingReview } from './reviewerPolicy.js';
+import { COLLABORATION_WRITE_TOOLS } from './editTools.js';
 
 const roles = ['analyst', 'researcher', 'reviewer', 'verifier'];
 const pathValid = value => typeof value === 'string' && value.trim() && !/^(?:\/|[A-Za-z]:)/.test(value) &&
   !value.includes('\\') && !value.split('/').some(part => part === '..' || part === '.');
 const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
-const writes = new Set(['edit_file', 'write_file', 'copy_to_project', 'run_parallel_edits', 'run_in_workspace', 'run_skill_script']);
 // Retain old resource codes for persisted reports; new workers use time_limit.
 const RESOURCE_CODES = new Set(['time_limit', 'token_budget', 'turn_limit', 'tool_limit']);
 const clean = (value, limit = 1200) => String(value ?? '').trim().slice(0, limit);
@@ -284,7 +284,7 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
       return active;
     },
     beforeTool(name) {
-      if (!writes.has(name)) return null;
+      if (!COLLABORATION_WRITE_TOOLS.has(name)) return null;
       if (terminal.has(status) || active) return '独立任务尚在执行或本轮已结束，不能修改当前草稿';
       if ([...tasks.values()].some(t => t.phase === 'analysis' && !usable(t))) return '先完成计划中的分析或查证任务，再执行修改';
       return null;

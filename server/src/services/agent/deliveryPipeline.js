@@ -142,7 +142,7 @@ export function buildResumeNote({ toolCalls, successfulEdits, lastNarration, pen
       : '本任务此前尚未执行任何工具调用。',
     pendingPaths
       ? `本轮真实编辑操作 ${edits} 次；当前仍有净差的正式文件 ${pendingPaths.length} 个：${pendingPaths.join('、') || '无'}。同内容写入、改回原文不计为待提交修改。`
-      : `其中编辑类工具(write_file / edit_file / copy_to_project)成功 ${edits} 次${edits > 0 ? ';对应变更已暂存于变更集,尚未经用户验收' : ''}。`,
+      : `其中编辑类工具（write_file / edit_file / copy_to_project / delete_file）成功 ${edits} 次${edits > 0 ? '，正式项目的对应变更已暂存于变更集，尚未经用户验收' : ''}。`,
   ];
   if (compileSucceeded) parts.push('本轮已有编译成功记录。后续只读检查可沿用仍有效的编译结果。');
   if (lastNarration) parts.push(`你最近的一条叙述(可作续作起点):${String(lastNarration).slice(0, 300)}`);
@@ -154,7 +154,7 @@ export function buildResumeNote({ toolCalls, successfulEdits, lastNarration, pen
  * 收尾草稿发布与自动应用/审阅提案协调。
  * 默认模式（confirmBeforeApply=false）且用户仍有编辑权限时，无论正常完成还是中途停止/受阻，
  * 均直接通过 applyChangeset 写入可逆的滚动审阅基线，让用户在编辑器内逐条保留/撤销（或一键全部撤销）；
- * 仅在显式开启「确认后应用」、权限失效或存在人工并发重叠冲突时保持未应用提案。
+ * 删除及附件变更必须逐文件审核。普通修改在开启「确认后应用」、权限失效或存在人工并发重叠冲突时保持未应用提案。
  */
 export function publishRunChangeset({ draft, reviewStatusOnly, confirmBeforeApply, aborted, runFailed, ensureWriteAccess }) {
   const published = reviewStatusOnly ? null : draft.preserveCheckpoint();
@@ -305,8 +305,26 @@ export async function finalizeRunDelivery({
     state.appendNote(`草稿检查点已保留，但本轮无法更新待审提案：${error.message}`, { prefix: '\n\n' });
   }
 
+  // The aggregate applied flag is false for every pending file review, including
+  // mixed proposals whose ordinary edits have already reached the editor.
+  const pendingFiles = changeset?.files?.filter(file => file.status === 'pending') || [];
+  const deletionCount = pendingFiles.filter(file => file.deletion).length;
+  const additions = pendingFiles.filter(file => file.fileReview === 'add' && !file.applied).length;
+  const replacements = pendingFiles.filter(file => file.fileReview === 'replace' && !file.applied).length;
+  const appliedCount = pendingFiles.filter(file => file.applied).length;
+  const unappliedCount = pendingFiles.length - appliedCount - deletionCount - additions - replacements;
+  const mixedStatus = deletionCount || additions || replacements ? [
+    appliedCount ? `${appliedCount} 个文件的修改已写入项目，可在编辑器中审阅。` : '',
+    unappliedCount ? `${unappliedCount} 个文件的修改仍待应用。` : '',
+    additions ? `${additions} 个新增附件待审核。` : '',
+    replacements ? `${replacements} 个替换提案待审核，原件仍保留。` : '',
+    deletionCount ? `有 ${deletionCount} 个文件待删除审核，原件仍保留。` : '',
+    '请在文件审核窗口逐个确认。',
+  ].join('') : '';
+
   if (signal?.aborted) {
-    if (pendingChanges.length) {
+    if (mixedStatus) state.appendNote(`⏸ ${stopMessage}。`);
+    else if (pendingChanges.length) {
       const names = pendingChanges.slice(0, 5).map((file) => file.path).join('、')
         + (pendingChanges.length > 5 ? ` 等 ${pendingChanges.length} 个文件` : '');
       state.appendNote(
@@ -321,10 +339,11 @@ export async function finalizeRunDelivery({
 
   if (state.verificationFailed) {
     const count = state.evidence().changedPaths.length;
-    const warnNote = `⚠️ 系统核对未通过：模型纠正后仍存在未经执行证据支持的声明，已停止自动重试。当前有 ${count} 个正式文件包含真实净改动。` +
+    const warnNote = `⚠️ 系统核对未通过：模型纠正后仍存在未经执行证据支持的声明，已停止自动重试。` +
+      (mixedStatus ? '' : `当前有 ${count} 个正式文件包含真实净改动。` +
       (count
         ? (changeset?.applied ? '真实改动已直接应用并进入行内逐条审核，请逐块检查实际差异后决定保留或撤销。' : '真实草稿保留待审，未自动应用，请检查实际差异后继续。')
-        : '没有可提交的有效修改，未生成审核项。') +
+        : '没有可提交的有效修改，未生成审核项。')) +
       (state.unverifiedActions ? ' 未通过的核验：' + state.unverifiedActions + '。' : '') +
       (state.workspaceBuildLog === 'reported' ? '工作区命令输出已报告 PDF 构建结果。' : '');
     emit({ type: 'token', text: '\n\n' + warnNote });
@@ -344,7 +363,7 @@ export async function finalizeRunDelivery({
       .map((step) => step.draftPath))];
     const note = `本轮任务受阻：${state.workflowFailure}\n` +
       (blockers.length ? '独立检查的实际反馈：' + blockers.join('；') + '\n' : '') +
-      (count
+      (mixedStatus ? '未通过的验证仍需完成。' : count
         ? (changeset?.applied
             ? `已保留 ${count} 个文件的修改草稿并直接应用进入行内逐条审核（可在编辑区逐块保留或撤销）；未通过的验证仍需完成。`
             : `已保留 ${count} 个文件的修改草稿，尚未自动应用，已直接提交至待审提案供审核；未通过的验证仍需完成。`)
@@ -390,17 +409,19 @@ export async function finalizeRunDelivery({
       const count = work.changedPaths.length;
       const compiledVersion = pendingChanges.length && !changeset?.applied ? '暂存版本' : '当前版本';
       const summary = [
-        count ? `本轮有 ${count} 个项目文件包含实际改动，${changeset?.applied ? '已写入项目' : '已保留为待审草稿'}。` : '',
+        count && !mixedStatus ? `本轮有 ${count} 个项目文件包含实际改动，${changeset?.applied ? '已写入项目' : '已保留为待审草稿'}。` : '',
         work.compileSucceeded ? `${compiledVersion}已通过编译。` : work.compiledEarlier ? '本轮早先版本曾通过编译，当前版本仍待重新验证。' : '',
         state.sourceFollowUp && workflow.snapshot().nodes.some((node) => node.id === 'research' && node.status === 'completed')
           ? '来源正文也已补查。' : '',
       ].filter(Boolean).join('');
       const [[firstIndex, firstText], ...rest] = blocks;
       const hasAnswer = firstText.trim() || rest.some(([, text]) => text.trim());
-      blocks = [[firstIndex, summary + (hasAnswer ? '\n\n' + firstText : '')], ...rest];
+      if (summary) blocks = [[firstIndex, summary + (hasAnswer ? '\n\n' + firstText : '')], ...rest];
     }
     state.commitNarration(blocks, { atEnd: true });
   }
+
+  if (mixedStatus) state.appendNote(mixedStatus, { prefix: '\n\n' });
 
   state.discardFinalCandidate();
   state.persistMessage();

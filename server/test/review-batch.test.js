@@ -164,9 +164,12 @@ test('batch endpoint keeps project permissions and rejects duplicate or binary f
   assert.equal((await api(server.baseUrl, 'POST', `/api/projects/${f.publicId}/review/resolve`, { body })).status, 401);
   assert.throws(() => resolve(f, 'revert', [entry(f), entry(f)]), (error) => error.status === 400);
   const binary = changes.createChangeset({ projectId: f.id, files: [{ path: 'image.png', before: null, after: 'AAE=', encoding: 'base64' }] });
-  changes.applyChangeset(binary.id);
+  assert.equal(changes.applyChangeset(binary.id).applied, 0);
+  assert.equal(fs.existsSync(path.join(f.dir, 'image.png')), false);
   assert.throws(() => resolve(f, 'revert', [{ filePath: 'image.png', revision: 0, current: '' }]), (error) => error.status === 400);
   assert.equal(f.read(), edited);
+  const diff = changes.getFileDiff(binary.id, 'image.png');
+  changes.acceptChangeset(binary.id, 'image.png', diff.proposalRevision, diff.reviewedContentHash, false, true);
   assert.deepEqual(fs.readFileSync(path.join(f.dir, 'image.png')), Buffer.from([0, 1]));
 });
 

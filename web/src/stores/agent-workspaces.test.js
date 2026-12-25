@@ -62,12 +62,21 @@ describe('parallel project agent contexts', () => {
     emit({ name: 'write_file', status: 'end', toolCallId: 'write-1', detail: JSON.stringify({ path: '_workspace/notes.md', scope: 'workspace', changed: true, applied: true }) });
     emit({ name: 'edit_file', status: 'end', toolCallId: 'no-change', detail: JSON.stringify({ path: '_workspace/notes.md', scope: 'workspace', changed: false }) });
     emit({ name: 'write_file', status: 'end', toolCallId: 'formal', detail: JSON.stringify({ path: 'main.tex', scope: 'project', changed: true }) });
+    emit({ name: 'delete_file', status: 'end', toolCallId: 'pending-delete', detail: JSON.stringify({ path: 'old.pdf', scope: 'project', changed: true, staged: true, applied: false }) });
     emit({ name: 'read_file', status: 'end', toolCallId: 'read', detail: '_workspace/notes.md' });
     expect(a.editor.workspaceVersion).toBe(1);
     emit({ name: 'run_in_workspace', status: 'error', toolCallId: 'script' }); // Partial script effects are possible.
     expect(a.editor.workspaceVersion).toBe(2);
     stream.onEvent({ type: 'activity', source: 'system', draftPath: '_workspace/parallel-edits/1.json', text: 'draft ready' });
     expect(a.editor.workspaceVersion).toBe(3);
+    const deletion = { path: '_workspace/notes.md', scope: 'workspace', changed: true, staged: false, applied: true };
+    emit({ name: 'delete_file', status: 'error', toolCallId: 'failed', detail: JSON.stringify({ error: '文件不存在' }) });
+    emit({ name: 'delete_file', status: 'end', toolCallId: 'unknown', detail: JSON.stringify({ ...deletion, applied: false }) });
+    expect(a.editor.workspaceVersion).toBe(3);
+    const completed = { name: 'delete_file', status: 'end', toolCallId: 'deleted', detail: JSON.stringify(deletion) };
+    emit(completed); emit(completed);
+    expect(a.editor.workspaceVersion).toBe(4);
+    expect(b.editor.workspaceVersion).toBe(0);
     stream.onEvent({ type: 'done' }); stream.resolve(); await running;
   });
   it('resets only the originating editor project even when another workspace is active', async () => {

@@ -3,7 +3,7 @@
 // rows 由 lib/agentUtils.js 的 buildTimeline 产出；进行中的一轮传 live 打开计时与转圈。
 import { ref, shallowRef, computed, useId, watch, onBeforeUnmount } from 'vue';
 import {
-  Files, Document, FolderOpened, DocumentAdd, EditPen, CopyDocument,
+  Files, Document, FolderOpened, DocumentAdd, EditPen, Delete, CopyDocument,
   Monitor, View, Reading, MagicStick, Operation, CloseBold,
   VideoPlay, DocumentChecked, Search, Link, Setting,
 } from '@element-plus/icons-vue';
@@ -17,7 +17,7 @@ import { toolLabel } from '../../lib/toolMetadata.js';
 import { api, getToken } from '../../api.js';
 
 const ICONS = {
-  Files, Document, FolderOpened, DocumentAdd, EditPen, CopyDocument,
+  Files, Document, FolderOpened, DocumentAdd, EditPen, Delete, CopyDocument,
   Monitor, View, Reading, MagicStick, Operation,
   VideoPlay, DocumentChecked, Search, Link, Setting,
 };

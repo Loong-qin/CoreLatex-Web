@@ -7,7 +7,8 @@ export const TOOL_METADATA = Object.freeze({
   view_image: { label: '查看图像', desc: '预览项目、草稿或工作区的图片与单页 PDF 图稿', kind: 'image' },
   write_file: { label: '写入文件', desc: '新建文件或整体替换文件内容', kind: 'edit' },
   edit_file: { label: '修改文件', desc: '通过精确查找替换修改文件的局部内容', kind: 'edit' },
-  copy_to_project: { label: '复制到项目', desc: '把工作区产物复制到项目正式位置', kind: 'edit' },
+  delete_file: { label: '提请删除文件', desc: '直接清理工作区文件，正式项目文件须逐个审核通过后才会删除', kind: 'edit' },
+  copy_to_project: { label: '复制到项目', desc: '暂存工作区产物，图片、PDF 和二进制资源的新增或替换须逐个审核', kind: 'edit' },
   run_in_workspace: { label: '运行命令', desc: '从智能体工作区启动命令或脚本', kind: 'command' },
   get_document_context: { label: '获取文档上下文', desc: '获取用户当前打开的文件路径与内容', kind: 'context' },
   read_skill: { label: '读取技能', desc: '读取技能说明及其附属文件，了解具体操作方法', kind: 'skill' },
@@ -36,6 +37,20 @@ export const TOOL_METADATA = Object.freeze({
 
 function metadata(name) {
   return Object.hasOwn(TOOL_METADATA, name) ? TOOL_METADATA[name] : null;
+}
+
+// Legacy steps may only have the recorded result and no server display.
+export function fileOperationSummary(name, result) {
+  if (name === 'delete_file' && result?.scope === 'workspace' && result.changed === true && result.applied === true) {
+    return '已删除工作区文件';
+  }
+  if (!result?.staged || result.scope === 'workspace') return '';
+  if (name === 'delete_file') return result.changed === false ? '已有待审删除提案' : '已暂存删除提案，等待审核';
+  if (result.fileReview === 'add' || result.fileReview === 'replace') {
+    if (result.changed === false) return '已有待审资源提案，未重复提交';
+    return result.fileReview === 'replace' ? '已暂存资源替换提案，等待审核' : '已暂存资源新增提案，等待审核';
+  }
+  return '';
 }
 
 export function toolLabel(name) {

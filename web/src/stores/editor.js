@@ -8,7 +8,7 @@ import { computeInlineDiff } from '../lib/diffDecorations.js';
 import { useAuthStore } from './auth.js';
 import { reviewDraftText } from '../lib/editableReview.js';
 import { loadReviewDrafts, saveReviewDrafts, matchesReviewDraft, reviewEdits, remainingReviewDraft } from '../lib/reviewDrafts.js';
-import { changesetFileApplied, groupPendingChangesetFiles } from '../lib/changesetUtils.js';
+import { changesetFileApplied, fileReviewKind, groupPendingChangesetFiles, pendingFileReview } from '../lib/changesetUtils.js';
 
 const COMPILE_SETTINGS_TIMEOUT_MS = 30 * 1000;
 const MAX_REVIEW_REBASE_SOURCE_CHARS = 1024 * 1024;
@@ -110,11 +110,13 @@ const editorOptions = {
       durationMs: 0,
     },
     pdfStamp: 0,
+    previewVersion: 0,
     stats: null,
     versions: [],
     versionsStamp: 0, // 版本列表刷新信号（编译成功自动快照后递增）
     reviews: [],
     pendingChangesets: [],
+    recentDeletions: [], // 当前项目会话内的恢复入口。原始文件仅存储在服务端。
     proposalReviewRequest: null, // { filePath, seq } | null —— 从外部面板直达待审提案弹窗
     lastSubmittedProposalSeq: 0, // 新待应用提案到达时递增，自动展开合并更改栏
     logContent: '',
@@ -834,38 +836,89 @@ const editorOptions = {
         return { ...diff, id };
       }));
     },
-    async _requestChangesetResolution(action, id, filePath, refreshTree = true, expectedRevision = 0, reviewedContentHash) {
+    async _requestChangesetResolution(action, id, filePath, { refreshTree = true, expectedRevision, reviewedContentHash, confirmDeletion = false, confirmFile = false }) {
       const { projectId, projectVersion } = this;
-      const saving = action === 'accept' && filePath && pendingReviewEdits(projectId, filePath);
+      const review = pendingFileReview(this.pendingChangesets, id, filePath);
+      const restore = action === 'restore';
+      const confirming = confirmDeletion || confirmFile;
+      if ((review || restore) && (!filePath || this.editingLocked)) return false;
+      if (review && action === 'accept' && !confirming) return false;
+      if (confirming && (!review || !reviewedContentHash || action !== 'accept' ||
+          confirmDeletion !== (review.kind === 'delete') || confirmFile !== ['add', 'replace'].includes(review.kind))) return false;
+      // 放弃未写入项目的提案不会改动文件，即使本地草稿无法保存也允许放弃。
+      const changingFile = confirming || (action === 'revert' && review?.applied);
+      if (changingFile && this.reviewDrafts.has(filePath)) return false;
+      const saving = (changingFile || (action === 'accept' && filePath)) && pendingReviewEdits(projectId, filePath);
       if (saving) await saving;
       if (!this.isCurrentProject(projectId, projectVersion)) return false;
-      const r = await api.post(`/api/projects/${projectId}/changesets/${id}/${action}`, {
-        ...(filePath ? { filePath } : {}), expectedRevision,
-        ...(reviewedContentHash ? { reviewedContentHash } : {}),
-      });
+      if (changingFile && saving) throw new Error('文件有新的编辑，请重新核对后再处理。');
+      const url = `/api/projects/${projectId}/changesets/${id}`;
+      let r;
+      try {
+        r = await api.post(`${url}/${action}`, {
+          ...(filePath ? { filePath } : {}), expectedRevision,
+          ...(reviewedContentHash ? { reviewedContentHash } : {}),
+          ...(confirmDeletion ? { confirmDeletion: true } : {}),
+          ...(confirmFile ? { confirmFile: true } : {}),
+        });
+      } catch (error) {
+        // 网络中断时写入可能已经成功。只读取原提案核实，绝不自动重试写入。
+        if (!(changingFile || restore) || error.status < 500 || !this.isCurrentProject(projectId, projectVersion)) throw error;
+        r = await api.get(url, { cache: 'no-store' }).catch(() => null);
+        if (!r) throw error;
+      }
       if (!this.isCurrentProject(projectId, projectVersion)) return false;
       this._invalidateReviewReads();
+      if (changingFile || restore) {
+        const status = confirming ? 'accepted' : 'reverted';
+        const kind = restore ? 'delete' : review.kind;
+        if (r.changeset?.proposalRevision !== expectedRevision ||
+            !r.changeset.files?.some(f => f.filePath === filePath && fileReviewKind(f) === kind && f.status === status)) {
+          throw new Error('无法确认文件变更的处理结果，请重新核对文件。');
+        }
+      }
+      if (confirmDeletion) {
+        this.closeFile(filePath);
+        this.recentDeletions.unshift({ id, filePath, kind: 'delete', proposalRevision: expectedRevision, deleted: true });
+      } else if (restore) {
+        this.recentDeletions = this.recentDeletions.filter(d => d.id !== id || d.filePath !== filePath);
+      } else if (changingFile) {
+        if (action === 'revert' && review.kind === 'add') this.closeFile(filePath);
+        else if (this.activeFile === filePath) this.previewVersion++;
+      }
       if (r.changeset) this.upsertChangeset(r.changeset);
       else await this.loadPendingChangesets();
-      if (refreshTree) await this.loadTree();
+      if (refreshTree) {
+        try { await this.loadTree(); }
+        catch (error) {
+          if (!review && !restore) throw error;
+          if (this.isCurrentProject(projectId, projectVersion)) useUiStore().toast('操作已完成，文件列表刷新失败。', 'warn');
+        }
+      }
       return true;
     },
-    async _resolveSingleChangeset(action, id, filePath, expectedRevision, reviewedContentHash) {
+    async _resolveSingleChangeset(action, id, filePath, expectedRevision, options) {
       // The dialog passes the revision of the diff it actually displayed.
       // Other actions bind once at their start, before any write or refresh.
       const revision = expectedRevision ?? this.pendingChangesets.find(cs => String(cs.id) === String(id))?.proposalRevision ?? 0;
       const token = this._beginReviewMutation();
       if (!token) return false;
-      try { return await this._requestChangesetResolution(action, id, filePath, true, revision, reviewedContentHash); }
+      try { return await this._requestChangesetResolution(action, id, filePath, { ...options, expectedRevision: revision }); }
       finally { await this._endReviewMutation(token); }
     },
-    acceptChangeset(id, filePath, expectedRevision, reviewedContentHash) {
-      return this._resolveSingleChangeset('accept', id, filePath, expectedRevision, reviewedContentHash);
+    acceptChangeset(id, filePath, expectedRevision, reviewedContentHash, { confirmDeletion = false, confirmFile = false } = {}) {
+      if ((confirmDeletion || confirmFile) && expectedRevision == null) return false;
+      return this._resolveSingleChangeset('accept', id, filePath, expectedRevision,
+        { reviewedContentHash, confirmDeletion: confirmDeletion === true, confirmFile: confirmFile === true });
     },
     revertChangeset(id, filePath, expectedRevision) { return this._resolveSingleChangeset('revert', id, filePath, expectedRevision); },
+    restoreDeletedFile(id, filePath, expectedRevision) {
+      if (!this.recentDeletions.some(d => d.id === id && d.filePath === filePath && d.proposalRevision === expectedRevision)) return false;
+      return this._resolveSingleChangeset('restore', id, filePath, expectedRevision);
+    },
     async applyProposalForReview(ids, filePath, expectedRevisions = null) {
       const list = Array.isArray(ids) ? ids : [ids];
-      if (!list.length) return false;
+      if (!list.length || list.some(id => pendingFileReview(this.pendingChangesets, id, filePath))) return false;
       const token = this._beginReviewMutation();
       if (!token) return false;
       const { projectId, projectVersion } = this;
@@ -917,7 +970,7 @@ const editorOptions = {
         const appliedText = new Set(), legacy = [], seen = new Set();
         for (const cs of this.pendingChangesets || []) {
           for (const file of cs.files || []) {
-            if ((file.status && file.status !== 'pending') || (filePath && file.filePath !== filePath)) continue;
+            if (fileReviewKind(file) || (file.status && file.status !== 'pending') || (filePath && file.filePath !== filePath)) continue;
             const applied = changesetFileApplied(cs, file);
             if (appliedOnly && !applied) continue;
             if (applied && !file.binary) appliedText.add(file.filePath);
@@ -978,7 +1031,7 @@ const editorOptions = {
         for (const item of action === 'revert' ? legacy.reverse() : legacy) {
           if (!current()) return false;
           try {
-            if (!await this._requestChangesetResolution(action, item.id, item.filePath, false, item.expectedRevision)) return false;
+            if (!await this._requestChangesetResolution(action, item.id, item.filePath, { refreshTree: false, expectedRevision: item.expectedRevision })) return false;
           } catch (error) {
             if (error?.status === 409 && item.proposal) error.reviewProposal = { id: item.id, filePath: item.filePath };
             throw error;

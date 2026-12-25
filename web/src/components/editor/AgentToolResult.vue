@@ -7,7 +7,7 @@ const emit = defineEmits(['navigate']);
 const display = computed(() => toolPresentation({ name: props.row.name, input: props.row.inputText, result: props.row.resultText, display: props.row.display, state: props.row.state }));
 const inputText = computed(() => technicalToolText(props.row.inputText));
 const resultText = computed(() => technicalToolText(props.row.resultText));
-const outcomeText = computed(() => props.row.state === 'ok' ? ({ staged: '执行时暂存', applied: '执行时已写入', 'no-change': '无变化', restored: '已恢复基线' }[display.value.outcome] || '') : '');
+const outcomeText = computed(() => props.row.state === 'ok' ? ({ staged: '执行时暂存', applied: props.row.name === 'delete_file' ? '执行时已删除' : '执行时已写入', 'no-change': '无变化', restored: '已恢复基线' }[display.value.outcome] || '') : '');
 const contentLabel = computed(() => ({ compile: '编译结果', pdf: 'PDF 检查结果', read: '读取内容', edit: '修改说明', command: '执行输出', skill: '技能内容', context: '请求时的文档快照', memory: '项目记忆', web: '网页内容', question: '需要补充的信息' }[display.value.kind] || '结果'));
 const isDiff = computed(() => props.row.state === 'ok' && typeof display.value.before === 'string' && typeof display.value.after === 'string');
 

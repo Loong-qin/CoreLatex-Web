@@ -46,7 +46,7 @@
         <div class="placeholder-icon">📝</div>
         <div>从左侧文件树选择文件开始编辑</div>
       </div>
-      <FilePreview v-else-if="!isTextFile" :project-id="store.projectId" :path="store.activeFile" />
+      <FilePreview v-else-if="!isTextFile" :key="store.previewVersion" :project-id="store.projectId" :path="store.activeFile" />
       <div v-else-if="loadState === 'loading'" class="placeholder">
         <div class="placeholder-icon">⌛</div>
         <div>正在加载 {{ basename(store.activeFile) }}…</div>

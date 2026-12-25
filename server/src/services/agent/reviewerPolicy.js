@@ -16,6 +16,11 @@ export function nonBlockingReview(report) {
 }
 
 function changedLine(file, line, side) {
+  // Whole-file conflicts (including empty files) have no line in the draft.
+  if (file.after === null) {
+    if (side !== 'before') return false;
+    if (line == null) return true;
+  }
   if (file.encoding === 'base64') return line == null;
   if (!Number.isInteger(line) || line < 1) return false;
   let before = 1, after = 1;

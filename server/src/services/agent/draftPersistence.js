@@ -3,6 +3,8 @@ import { requireProjectAccess } from '../../access.js';
 import { flushProjectRooms } from '../../collab.js';
 import { projectDir as configuredProjectDir } from '../../config.js';
 import { safeJoin, HttpError, isUtf8Text } from '../../util.js';
+import { projectAssetTarget, readDeletionTarget } from './deletePolicy.js';
+import { fileReviewKind, rowReviewKind } from './fileReview.js';
 import { applyChangeset, createChangeset, filterMeaningfulChanges, pendingChangesetState, revisePendingChangeset } from './changesets.js';
 
 const clone = value => structuredClone(value);
@@ -51,7 +53,14 @@ export function openAgentDraft(ctx) {
       const state = proposalState();
       const remaining = state.rows.filter(file => file.status === 'pending');
       // Already-applied review overlays live on disk, not in an active draft.
-      if (!remaining.length || remaining.every(file => file.applied)) {
+      // Preserve a fully staged manuscript and its figures as a single draft
+      // for follow-up edits and preview compilation. Don't replay deletions
+      // or reopen a mixed draft that has already been partially decided.
+      const queuedFile = row.version === row.published_version && (
+        state.rows.some(file => file.after_content === null) ||
+        (state.rows.some(rowReviewKind) && state.rows.some(file => file.applied || file.status !== 'pending'))
+      );
+      if (queuedFile || !remaining.length || remaining.every(file => file.applied)) {
         if (row.version !== row.published_version)
           throw conflict('上次检查点之后的提案已经被审核，仍有未发布的后续版本', 'DRAFT_REVIEW_CONFLICT');
         transitionRow('closed');
@@ -83,18 +92,26 @@ export function openAgentDraft(ctx) {
     for (const file of items) {
       if (!file || typeof file.path !== 'string' || file.path === '_workspace' || file.path.startsWith('_workspace/') || paths.has(file.path))
         throw conflict('检查点文件边界无效');
-      const abs = safeJoin(ctx.projectDir, file.path);
+      const abs = file.after !== null && fileReviewKind(file)
+        ? projectAssetTarget(project, file.path, ctx.projectDir).abs
+        : safeJoin(ctx.projectDir, file.path);
       paths.add(file.path); checked.push({ file, abs });
     }
     for (const { file, abs } of checked) {
       let current;
       try {
-        const bytes = fs.readFileSync(abs);
+        // Never follow a symlink substituted since the deletion was staged.
+        const bytes = file.after === null
+          ? readDeletionTarget(project, file.path, ctx.projectDir)
+          : fs.readFileSync(abs);
         if (file.encoding === 'base64') current = bytes.toString('base64');
         else if (isUtf8Text(bytes)) current = bytes.toString('utf8');
         // An undecodable baseline differs from every valid text proposal.
       }
-      catch (error) { if (error.code !== 'ENOENT') throw error; current = null; }
+      catch (error) {
+        if (error.code !== 'ENOENT' && !(file.after === null && error instanceof HttpError)) throw error;
+        current = null;
+      }
       if (current !== (file.before ?? null) && allowDiskChanges !== true && !allowDiskChanges.includes(file.path)) changed.push(file.path);
     }
     if (changed.length) throw conflict(`${changed.join('、')} 的磁盘版本在草稿生成后已改变`, 'DRAFT_DISK_CONFLICT', changed);

@@ -14,7 +14,7 @@ import { downloadFontFile } from '../fontDownloads.js';
 import { listTexRuntimes } from '../texRuntimes.js';
 import { getRuntimeResourceRevision } from '../runtimeEnvironment.js';
 import { assertStorageQuota, assertCompileQuota } from '../../quotas.js';
-import { flushProjectRooms } from '../../collab.js';
+import { flushProjectRooms, reloadProjectPathRooms } from '../../collab.js';
 import { compileProject, previewCompileProject } from '../compile.js';
 import { verifyCompilationInputs, withoutCommentLines } from '../compileInputs.js';
 import { assertWorkAdmission, createCompileLease, startCompileLease, finishCompileLease } from '../maintenance.js';
@@ -22,7 +22,10 @@ import { webSearch, fetchPageText } from '../webService.js';
 import { isSkillDisabled, readSkillFile, skillFileList } from './skills.js';
 import { filterMeaningfulChanges } from './changesets.js';
 import { buildTree, HttpError, isTextFile, isUtf8Text, opaqueEntryNotice, safeJoin, toPosix } from '../../util.js';
-import { fileState, draftConflict, rememberRead, readCovers, advanceRead, fileHash } from './fileState.js';
+import { fileState, stagedEntry, draftConflict, rememberRead, readCovers, advanceRead, fileHash, workspaceWriteTarget } from './fileState.js';
+import { EDIT_TOOLS } from './editTools.js';
+import { isWorkspaceDeletionPath } from './deletePolicy.js';
+import { fileReviewKind, isReviewAssetPath } from './fileReview.js';
 import { compileWorkspaceTex } from './workspaceCompile.js';
 import { deleteProjectMemory, listProjectMemories, upsertProjectMemory } from './projectMemory.js';
 
@@ -260,8 +263,9 @@ async function collectCompilationFingerprint(ctx, staged, signal, selectedSettin
     if (!stillCurrent()) return UNSTABLE_FINGERPRINT;
     // Proposals passed here are the frozen net diff, including its baseline.
     for (const item of staged) {
-      add(JSON.stringify([item.path, item.encoding || 'utf8', item.before ?? null]));
-      const contents = Buffer.from(item.after ?? '', item.encoding === 'base64' ? 'base64' : 'utf8');
+      add(JSON.stringify([item.path, item.encoding || 'utf8', item.before ?? null, item.after === null]));
+      if (item.after === null) continue; // Absence is distinct from an empty file.
+      const contents = Buffer.from(item.after, item.encoding === 'base64' ? 'base64' : 'utf8');
       bytes += contents.length;
       if (bytes > CACHE_MAX_INPUT_BYTES) return null;
       if (reusable && /\.(?:tex|sty|cls|ltx|def|cfg|bib|bst)$/i.test(item.path) &&
@@ -308,7 +312,7 @@ export function getToolDefinitions() {
   const str = (description) => ({ type: 'string', description });
   const fn = (name, description, parameters) => ({ type: 'function', function: { name, description, parameters } });
   return [
-    fn('list_files', '列出项目的全部文件与目录（项目相对路径）', obj()),
+    fn('list_files', '列出当前草稿中的项目文件与目录（项目相对路径，含暂存新增，隐藏待审核删除的文件）', obj()),
     fn('read_file', '读取文件内容（默认整读，单次上限 10MB；超长文件可用 offset/limit 按行分页）',
       obj({
         path: str('项目相对路径，如 main.tex'),
@@ -324,7 +328,9 @@ export function getToolDefinitions() {
         path: str('项目相对路径，如 figures/result.pdf 或 _workspace/figures/result.png'),
         page: { type: 'integer', minimum: 1, maximum: 2147483647, description: '仅用于 PDF，默认第 1 页' },
       }, ['path'])),
-    fn('write_file', '新建或整体覆写文件（_workspace/ 内直接写入立即生效；项目正式文件先暂存，对话结束后作为可审查变更自动应用）',
+    fn('delete_file', '删除一个现有普通文件。_workspace/ 内的文件直接删除，立即生效。正式项目文件（文本、图片、PDF 等不超过 20 MiB）仅暂存删除提案，须用户逐个审核确认。禁止删除主文件、目录、链接或系统文件。无需先读取文件内容。',
+      obj({ path: str('文件树中的完整项目相对路径，如 _workspace/tmp.png 或 figures/old.pdf') }, ['path'])),
+    fn('write_file', '新建或整体覆写文件（_workspace/ 内直接写入立即生效，项目正式文件先暂存并进入变更审查）',
       obj({ path: str('项目相对路径，_workspace/ 开头则写入工作区'), content: str('完整的新文件内容'),
         rebase: obj({ projectHash: str('重新完整读取的正式文件 SHA-256'), draftHash: str('重新完整读取的旧草稿 SHA-256') }, ['projectHash', 'draftHash']) }, ['path', 'content'])),
     fn('edit_file', '局部修改文件：search 文本必须在文件中唯一出现，将被 replace 替换一次（_workspace/ 内直接写入）',
@@ -343,7 +349,7 @@ export function getToolDefinitions() {
           } },
         },
       } } }, ['tasks'])),
-    fn('copy_to_project', '把 _workspace/ 中的文件复制到项目指定位置（正式项目文件统一进入变更审查，含图片/PDF等二进制）',
+    fn('copy_to_project', '把 _workspace/ 中的文件复制到指定位置。工作区内直接写入。正式项目中的图片、PDF 和二进制文件新增或替换须用户逐个审核后生效。',
       obj({ workspacePath: str('_workspace/ 内的相对路径（如 figures/a.pdf 或 _workspace/figures/a.pdf）'), targetPath: str('项目内目标相对路径') }, ['workspacePath', 'targetPath'])),
     fn('run_in_workspace', '在工作区执行 bash 或核验工作区 TeX 文件的独立编译。两种模式均需允许脚本，确认模式禁用，限时 60 秒。bash 工作目录并非安全沙箱。',
       obj({ command: str('要执行的 shell 命令，与 workspaceTex 二选一（编译工作区 .tex 副本请优先使用 workspaceTex 参数以获得受核验的工作区编译记录）'),
@@ -532,15 +538,24 @@ export function getPiTools(ctx) {
       if (d.function.name === 'run_in_workspace' || d.function.name === 'run_skill_script') presentation.scriptDispatched = false;
       // Check ownership/review identity before even probing recovery state.
       ctx.assertDraftReadable?.();
-      const editing = ['edit_file', 'write_file', 'copy_to_project', 'run_parallel_edits'].includes(d.function.name);
-      const before = editing && ctx.checkpointDraft ? structuredClone(ctx.changesetBuffer) : null;
-      const reads = before ? new Map(ctx.reads) : null;
-      const fileReads = before ? structuredClone(ctx.fileReads) : null;
-      const observations = before ? new Map(ctx.fileObservations) : null;
+      const editing = EDIT_TOOLS.has(d.function.name);
+      const workspaceDelete = d.function.name === 'delete_file' && isWorkspaceDeletionPath(input.path);
+      const before = editing && !workspaceDelete && ctx.checkpointDraft ? structuredClone(ctx.changesetBuffer) : null;
+      const snapshots = before ? [ctx.reads, ctx.fileReads, ctx.fileObservations, ctx.readEvidence]
+        .filter(Boolean).map(map => [map, map === ctx.fileReads ? structuredClone(map) : new Map(map)]) : [];
+      const restore = () => {
+        if (!before) return;
+        ctx.changesetBuffer.splice(0, ctx.changesetBuffer.length, ...before);
+        for (const [map, saved] of snapshots) {
+          map.clear();
+          for (const [key, value] of saved) map.set(key, value);
+        }
+      };
       let recovery;
       if (editing && d.function.name !== 'run_parallel_edits' && ctx.executionRecovery) {
         try {
-          const state = fileState(ctx, input.path || input.targetPath);
+          const target = d.function.name === 'copy_to_project' ? input.targetPath : input.path;
+          const state = fileState(ctx, target, { forDeletion: d.function.name === 'delete_file', forWrite: true });
           let sourceHash;
           if (d.function.name === 'copy_to_project') {
             try {
@@ -554,13 +569,19 @@ export function getPiTools(ctx) {
             state.projectHash,
             state.effectiveHash,
             ctx.reads?.get(state.rel),
+            ctx.fileObservations.get(state.rel),
+            ...(workspaceDelete ? [state.observed] : []),
             ctx.fileReads.get(`effective:${state.rel}`),
             ctx.fileReads.get(`project:${state.rel}`),
             ctx.readShortenVersion?.get(state.rel) || 0,
             ...(sourceHash !== undefined ? [sourceHash] : []),
           ]);
           if (recovery.block) { ctx.onNoProgress?.(recovery.block); return { error: recovery.block.reason }; }
-        } catch { /* Invalid paths are rejected by the actual tool. */ }
+        } catch (error) {
+          // A failed deletion snapshot must not be retried implicitly as part of this call.
+          if (d.function.name === 'delete_file') throw error;
+          // Other tools reject invalid paths during their own execution.
+        }
       }
       try {
         if (d.function.name === 'read_file' && ctx.assertDraftReadable) { /* Inspection is allowed during a disk conflict. */ }
@@ -572,21 +593,11 @@ export function getPiTools(ctx) {
           // A complete checkpoint, including binary bytes, precedes tool success.
           ctx.checkpointDraft(out.rebased ? { rebasePath: out.path } : undefined);
         }
-        if (before && out?.error) {
-          ctx.changesetBuffer.splice(0, ctx.changesetBuffer.length, ...before);
-          ctx.reads.clear(); for (const [key, value] of reads) ctx.reads.set(key, value);
-          ctx.fileReads.clear(); for (const [key, value] of fileReads) ctx.fileReads.set(key, value);
-          ctx.fileObservations.clear(); for (const [key, value] of observations) ctx.fileObservations.set(key, value);
-        }
+        if (out?.error) restore();
         return out;
       } catch (error) {
         if (recovery && error.code === 'DRAFT_DISK_CONFLICT') ctx.executionRecovery.record(recovery.key, { code: 'DRAFT_BASE_CHANGED' });
-        if (before) {
-          ctx.changesetBuffer.splice(0, ctx.changesetBuffer.length, ...before);
-          ctx.reads.clear(); for (const [key, value] of reads) ctx.reads.set(key, value);
-          ctx.fileReads.clear(); for (const [key, value] of fileReads) ctx.fileReads.set(key, value);
-          ctx.fileObservations.clear(); for (const [key, value] of observations) ctx.fileObservations.set(key, value);
-        }
+        restore();
         throw error;
       }
     },
@@ -640,8 +651,8 @@ function readScopeTooLargeError(rel) {
   };
 }
 
-function stagedEntry(ctx, rel) {
-  return (ctx.changesetBuffer || []).find((f) => f.path === rel);
+function deletionPending(rel) {
+  return { code: 'FILE_DELETION_PENDING', error: `${rel} 的删除提案待人工审核，正式文件尚未删除。请先由用户处理该提案。` };
 }
 
 function textEncodingError(rel) {
@@ -705,10 +716,13 @@ function stageChange(ctx, rel, abs, after, encoding = 'utf8') {
   return { changed: true, staged };
 }
 
-function projectWriteResult(rel, result) {
+function projectWriteResult(ctx, rel, result) {
+  const draft = stagedEntry(ctx, rel);
+  const fileReview = draft ? fileReviewKind(draft) : null;
   return {
-    path: rel, scope: 'project', ...result, applied: false,
+    path: rel, scope: 'project', ...result, applied: false, fileReview,
     text: !result.changed ? `${rel} 内容一致，未产生新修改`
+      : fileReview ? `已暂存${fileReview === 'add' ? '新增' : '替换'}文件 ${rel} 的提案，待用户逐个审核后生效。`
       : result.staged ? `已暂存对 ${rel} 的修改（尚未应用，对话结束后进入变更审查）`
       : `${rel} 已取消本轮暂存修改，该文件无待提交修改；本次未执行正式写盘`,
   };
@@ -726,11 +740,25 @@ function isWorkspacePath(rel) {
 
 /** 工作区直接写盘：先冲刷该项目协同防抖缓冲，避免打开中的旧内容随后覆盖写入 */
 function writeDirect(ctx, abs, content) {
-  if (ctx.project?.id != null) flushProjectRooms(ctx.project.id);
+  if (ctx.project?.id != null) flushProjectRooms(ctx.project.id, { strict: true });
+  const rel = toPosix(path.relative(ctx.projectDir, abs));
+  const { stat } = workspaceWriteTarget(ctx, rel);
   const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content);
-  if (fs.existsSync(abs) && fs.readFileSync(abs).equals(bytes)) return false;
+  if (stat && fs.readFileSync(abs).equals(bytes)) return false;
   fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, bytes);
+  // Do not truncate until the open handle is verified against the checked
+  // file. A concurrently created destination may not be overwritten.
+  const flags = fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0) |
+    (stat ? 0 : fs.constants.O_CREAT | fs.constants.O_EXCL);
+  const fd = fs.openSync(abs, flags);
+  try {
+    const actual = fs.fstatSync(fd);
+    if (!actual.isFile() || actual.nlink !== 1 || (stat && (actual.ino !== stat.ino || actual.dev !== stat.dev))) {
+      throw new HttpError(409, '工作区文件已变化，请重新核对');
+    }
+    fs.ftruncateSync(fd, 0);
+    fs.writeFileSync(fd, bytes);
+  } finally { fs.closeSync(fd); }
   return true;
 }
 
@@ -837,14 +865,19 @@ const TOOL_IMPLS = {
     ? ctx.runParallelEdits(input, ctx.signal) : { error: '当前执行器未启用受控并行编辑' },
   list_files(_input, ctx) {
     const report = {};
-    const paths = flatTree(buildTree(ctx.projectDir, '', report));
-    if (report.opaqueEntryCount) paths.push(opaqueEntryNotice(report));
-    return paths.length ? paths.join('\n') : '（项目为空）';
+    const paths = new Set(flatTree(buildTree(ctx.projectDir, '', report)));
+    for (const file of ctx.changesetBuffer || []) {
+      if (file.after === null) paths.delete(file.path);
+      else paths.add(file.path);
+    }
+    if (report.opaqueEntryCount) paths.add(opaqueEntryNotice(report));
+    return paths.size ? [...paths].join('\n') : '（项目为空）';
   },
 
   async view_image(input, ctx) {
     const { rel, abs } = resolveProjectPath(ctx, input.path);
     const staged = stagedEntry(ctx, rel);
+    if (staged?.after === null) return deletionPending(rel);
     const stat = staged ? null : fs.statSync(abs, { throwIfNoEntry: false });
     if (!staged && !stat?.isFile()) return { error: `文件不存在：${rel}` };
     const extension = path.extname(abs).toLowerCase();
@@ -860,13 +893,17 @@ const TOOL_IMPLS = {
     // Match read_file and preview compilation: inspect the current proposal,
     // including newly staged files, without applying it to the project.
     const encoding = staged?.encoding === 'base64' ? 'base64' : 'utf8';
-    const size = staged ? Buffer.byteLength(staged.after ?? '', encoding) : stat.size;
+    const size = staged ? Buffer.byteLength(staged.after, encoding) : stat.size;
     const limit = pdf ? FIGURE_PDF_MAX_BYTES : IMAGE_MAX_BYTES;
     if (size > limit) return { error: `${rel} 超过 ${limit / 1048576}MB 上限（当前 ${(size / 1048576).toFixed(1)}MB），请先压缩或转换格式后再查看` };
     const page = input.page ?? 1;
     if (pdf && (!Number.isInteger(page) || page < 1 || page > 2147483647)) return { error: 'PDF 页码必须为正整数' };
-    const bytes = staged ? Buffer.from(staged.after ?? '', encoding) : fs.readFileSync(readPath);
+    const bytes = staged ? Buffer.from(staged.after, encoding) : fs.readFileSync(readPath);
     const preview = pdf ? await renderFigurePdfPage(bytes, page, ctx.signal) : bytes;
+    if (!staged) {
+      ctx.fileObservations ||= new Map();
+      ctx.fileObservations.set(rel, createHash('sha256').update(bytes).digest('hex'));
+    }
     // 复用 compile_and_preview 的图像返回管线：images 数组由 agentLoop 转为多模态内容进模型
     const description = pdf ? `已预览 PDF 图稿 ${rel} 的第 ${page} 页` : `已加载图像 ${rel}`;
     return {
@@ -882,6 +919,7 @@ const TOOL_IMPLS = {
     const view = input.view || 'effective';
     if (!['effective', 'project'].includes(view)) return { error: 'view 必须是 effective 或 project' };
     const staged = view === 'project' ? null : state.draft;
+    if (staged?.after === null) return deletionPending(rel);
     if (staged?.encoding === 'base64') return { error: rel + ' 是暂存二进制文件，无法作为文本读取' };
     if (!staged) {
       if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return { error: `文件不存在：${rel}` };
@@ -889,7 +927,6 @@ const TOOL_IMPLS = {
       if (!state.projectText) return textEncodingError(rel);
     }
     const full = staged ? staged.after : state.project;
-    if (full == null) return { error: `${rel} 已在草稿中删除` };
     // Keep the CR in CRLF as before. Each split consumes one code unit, so
     // the same offsets address LF, CRLF and classic TeX files with bare CR.
     const lines = full.split(/\n|\r(?!\n)/);
@@ -911,6 +948,7 @@ const TOOL_IMPLS = {
         if (matchLines.length < 20) matchLines.push(i + 1);
       }
       searchResult = { view, staged: !!staged, fromLine, matchedLines, matchLines, totalLines,
+        ...(state.draft?.after === null ? { deletionPending: true } : {}),
         contentHash: view === 'project' ? state.projectHash : state.effectiveHash };
       if (ctx.presentation) ctx.presentation.fileSearch = searchResult;
       if (!matchedLines) {
@@ -967,6 +1005,7 @@ const TOOL_IMPLS = {
     // conflicts carry version metadata, never silently masquerade as a draft.
     if (searchResult || view === 'project' || state.conflict) return { ...searchResult, text: out, view, contentHash: fileHash(full),
       projectHash: state.projectHash, draftHash: state.draft ? state.effectiveHash : null,
+      ...(state.draft?.after === null ? { deletionPending: true } : {}),
       ...(state.conflict ? { conflict: true, notice: draftConflict(state).error } : {}) };
     return out;
   },
@@ -1008,11 +1047,55 @@ const TOOL_IMPLS = {
     return lines.join('\n');
   },
 
+  delete_file(input, ctx) {
+    const state = fileState(ctx, input.path, { forDeletion: true });
+    const { rel, draft, project, projectHash, projectBytes, encoding } = state;
+    if (state.workspace) {
+      if (draft) return { code: 'DRAFT_EDIT_PENDING', error: '此路径有待审草稿，不能直接删除。' };
+      if (state.observed !== projectHash) {
+        return { code: 'FILE_CHANGED', error: `${rel} 在读取后已变化，请重新核对工作区文件。` };
+      }
+      ctx.signal?.throwIfAborted();
+      fs.unlinkSync(state.abs);
+      if (ctx.project?.id != null) reloadProjectPathRooms(ctx.project.id, rel);
+      for (const map of [ctx.reads, ctx.fileObservations, ctx.readEvidence, ctx.workspaceReadVersions,
+        ctx.shortenedReadPaths, ctx.readShortenVersion]) map?.delete(rel);
+      ctx.fileReads?.delete(`effective:${rel}`);
+      ctx.fileReads?.delete(`project:${rel}`);
+      return { path: rel, scope: 'workspace', operation: 'delete', changed: true, staged: false, applied: true,
+        bytes: projectBytes, text: `已删除工作区文件 ${rel}。` };
+    }
+    if (draft && draft.after !== null) {
+      return { code: 'DRAFT_EDIT_PENDING', error: `${rel} 已有暂存修改，不能用删除提案覆盖，请用户先处理现有草稿。` };
+    }
+    const conflict = draftConflict(state);
+    if (conflict) return conflict;
+    if (!draft) {
+      // No need to put a PDF or image in model context. If this run already
+      // observed the target, do not silently switch to a newer disk version.
+      const observed = ctx.fileObservations?.get(rel) ?? ctx.fileReads?.get(`project:${rel}`)?.projectHash;
+      if ([observed, ctx.reads?.get(rel)].some(hash => hash !== undefined && hash !== projectHash)) {
+        return { code: 'FILE_CHANGED', error: `${rel} 在本轮读取后已变化，请重新核对当前文件再提出删除。` };
+      }
+      // Keep the exact checked snapshot, including empty files. stageChange
+      // would reopen the path and could capture a different baseline.
+      ctx.changesetBuffer.push({ path: rel, before: project, after: null, encoding });
+      ctx.reads?.delete(rel);
+      ctx.fileReads?.delete(`effective:${rel}`);
+      ctx.readEvidence?.delete(rel);
+      ctx.fileObservations?.set(rel, projectHash);
+    }
+    return { path: rel, scope: 'project', operation: 'delete', fileReview: 'delete', changed: !draft, staged: true, applied: false,
+      binary: encoding === 'base64', bytes: projectBytes,
+      text: `${rel} 的删除提案${draft ? '已存在' : '已暂存'}，待人工审核。正式文件尚未删除。` };
+  },
+
   write_file(input, ctx) {
     if (ctx.project?.id != null) flushProjectRooms(ctx.project.id);
     const { rel, abs } = resolveProjectPath(ctx, input.path);
     const content = String(input.content ?? '');
-    const state = fileState(ctx, rel);
+    const state = fileState(ctx, rel, { forWrite: true });
+    if (state.draft?.after === null) return deletionPending(rel);
     if (!content.isWellFormed() || content.includes('\0')) return { error: '写入内容必须为有效的 UTF-8 文本' };
     if (state.project !== null && !state.projectText) return textEncodingError(rel);
     if (input.rebase) {
@@ -1030,7 +1113,7 @@ const TOOL_IMPLS = {
       rememberRead(ctx, { ...state, effective: content }, 'effective', 0, content.length);
       ctx.readEvidence?.delete(rel);
       if (ctx.presentation) ctx.presentation.edit = { before: state.effective, after: content, scope: '基于用户当前版本调整草稿' };
-      return { ...projectWriteResult(rel, { changed: true, staged: content !== state.project }), rebased: true };
+      return { ...projectWriteResult(ctx, rel, { changed: true, staged: content !== state.project }), rebased: true };
     }
     const conflict = draftConflict(state);
     if (conflict) return conflict;
@@ -1076,14 +1159,15 @@ const TOOL_IMPLS = {
     if (ctx.presentation) {
       ctx.presentation.writeVersion = { path: rel, contentHash: writtenHash, length: content.length };
     }
-    return projectWriteResult(rel, result);
+    return projectWriteResult(ctx, rel, result);
   },
 
   edit_file(input, ctx) {
     if (ctx.project?.id != null) flushProjectRooms(ctx.project.id);
     const { rel, abs } = resolveProjectPath(ctx, input.path);
-    const state = fileState(ctx, rel), conflict = draftConflict(state);
+    const state = fileState(ctx, rel, { forWrite: true }), conflict = draftConflict(state);
     if (conflict) return conflict;
+    if (state.draft?.after === null) return deletionPending(rel);
     const search = String(input.search ?? '');
     if (state.project !== null && !state.projectText) return textEncodingError(rel);
     const replace = String(input.replace ?? '');
@@ -1137,22 +1221,23 @@ const TOOL_IMPLS = {
     if (ctx.presentation) {
       ctx.presentation.editVersion = { path: rel, beforeHash, afterHash, offset, removed: search.length, inserted: replace.length };
     }
-    return { ...projectWriteResult(rel, result), ...(input.fixAppliedFor ? { fixAppliedFor: String(input.fixAppliedFor).slice(0, 100) } : {}) };
+    return { ...projectWriteResult(ctx, rel, result), ...(input.fixAppliedFor ? { fixAppliedFor: String(input.fixAppliedFor).slice(0, 100) } : {}) };
   },
 
   copy_to_project(input, ctx) {
     if (ctx.project?.id != null) flushProjectRooms(ctx.project.id);
     const { abs: srcAbs } = resolveWorkspaceSource(ctx, input.workspacePath);
     const { rel, abs: dstAbs } = resolveProjectPath(ctx, input.targetPath);
-    const state = fileState(ctx, rel), conflict = draftConflict(state);
+    const state = fileState(ctx, rel, { forWrite: true }), conflict = draftConflict(state);
     if (conflict) return conflict;
+    if (state.draft?.after === null) return deletionPending(rel);
     if (!fs.existsSync(srcAbs) || !fs.statSync(srcAbs).isFile()) {
       return { error: `工作区文件不存在：${input.workspacePath}` };
     }
     const copied = fs.readFileSync(srcAbs);
     const sourceText = isTextFile(srcAbs) && isUtf8Text(copied);
     if (!isWorkspacePath(rel)) {
-      const encoding = sourceText ? 'utf8' : 'base64';
+      const encoding = sourceText && !isReviewAssetPath(rel) ? 'utf8' : 'base64';
       const content = copied.toString(encoding);
       const staged = stagedEntry(ctx, rel);
       if (encoding === 'utf8') {
@@ -1176,13 +1261,14 @@ const TOOL_IMPLS = {
       const result = stageChange(ctx, rel, dstAbs, content, encoding);
       if (encoding === 'utf8') ctx.reads?.set(rel, contentHash(content));
       if (encoding === 'utf8') rememberRead(ctx, { ...state, effective: content }, 'effective', 0, content.length);
-      return projectWriteResult(rel, result);
+      return projectWriteResult(ctx, rel, result);
     }
     assertStorageQuota(ctx.user, fs.statSync(srcAbs).size);
     if (ctx.presentation) ctx.presentation.edit = sourceText && (state.project === null || state.projectText)
       ? { before: state.project || '', after: copied.toString('utf8'), scope: '文件全文' }
       : { binary: true };
     const changed = writeDirect(ctx, dstAbs, copied);
+    if (!sourceText) ctx.fileObservations?.set(rel, createHash('sha256').update(copied).digest('hex'));
     if (sourceText) {
       const content = copied.toString('utf8'); ctx.reads?.set(rel, contentHash(content));
       rememberRead(ctx, { ...state, effective: content, projectHash: contentHash(content) }, 'effective', 0, content.length);
@@ -1373,7 +1459,7 @@ const TOOL_IMPLS = {
         }
         if (!images.length) return { error: 'PDF 渲染未产生图像' };
         const head = previewMode
-          ? `预览编译成功（${originalDurationMs}ms，共 ${totalPages} 页，引擎 ${engineUsed}）——本次基于「磁盘基线 + 暂存修改」的隔离副本，页面反映的已是改后效果；暂存修改仍将在本轮结束后应用、等待审核。`
+          ? `预览编译成功（${originalDurationMs}ms，共 ${totalPages} 页，引擎 ${engineUsed}）。本次基于「磁盘基线 + 暂存修改」的隔离副本，未改变正式文件。${staged.some(file => file.after === null) ? '删除提案仍待人工审核。' : ''}`
           : `编译成功（${originalDurationMs}ms，共 ${totalPages} 页，引擎 ${engineUsed}）。`;
         const text = [head,
           reused ? '复用本轮相同输入版本的编译结果，未重新编译；上述耗时为该版本首次编译耗时。' : '',

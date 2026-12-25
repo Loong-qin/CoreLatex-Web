@@ -243,7 +243,15 @@ for (const scenario of ['source-follow-up-applied', 'source-follow-up-staged']) 
     assert.equal(requests, 8, 'the source follow-up does not add a model request for rewriting the answer');
     assert.deepEqual(f.result.changeset.files.map(file => file.filePath).sort(), ['main.tex', 'plot.pdf']);
     const staged = scenario.endsWith('-staged');
-    assert.equal(f.result.changeset.applied, !staged);
+    // The PDF always needs its own approval, even when text edits auto-apply.
+    assert.equal(f.result.changeset.applied, false);
+    const byPath = new Map(f.result.changeset.files.map(file => [file.filePath, file]));
+    assert.equal(byPath.get('main.tex').applied, !staged);
+    assert.equal(byPath.get('plot.pdf').fileReview, 'add');
+    assert.equal(byPath.get('plot.pdf').status, 'pending');
+    assert.equal(byPath.get('plot.pdf').applied, false);
+    assert.equal(fs.existsSync(path.join(f.dir, 'plot.pdf')), false);
+    assert.equal(fs.readFileSync(path.join(f.dir, '_workspace/plot.pdf'), 'utf8'), '%PDF figure');
     assert.equal(fs.readFileSync(path.join(f.dir, 'main.tex'), 'utf8'), staged ? 'Original text.\n' : 'Revised text.\n');
     assert.equal(fs.readFileSync(compileLog, 'utf8').trim(), 'Revised text.');
     const guard = wires.flatMap(wire => wire.messages).find(message => message.role === 'user' &&
@@ -252,7 +260,10 @@ for (const scenario of ['source-follow-up-applied', 'source-follow-up-staged']) 
     assert.match(guard.content, /\["main\.tex","plot\.pdf"\].*已通过编译验证/s);
     const streamed = f.events.filter(event => event.type === 'token').map(event => event.text).join('');
     for (const rendered of [f.row.content, streamed]) {
-      assert.match(rendered, staged ? /2 个项目文件.*待审草稿。暂存版本已通过编译/ : /2 个项目文件.*已写入项目。当前版本已通过编译/);
+      assert.match(rendered, /暂存版本已通过编译/);
+      assert.match(rendered, staged ? /1 个文件的修改仍待应用/ : /1 个文件的修改已写入项目/);
+      assert.match(rendered, /1 个新增附件待审核。请在文件审核窗口逐个确认/);
+      assert.doesNotMatch(rendered, /2 个项目文件.*已写入项目|当前版本已通过编译/);
       assert.doesNotMatch(rendered, /本轮只完成来源核查|没有新增正文或图文件修改/);
       assert.match(rendered, /原文说明横轴单位为毫米。本次补查没有再次修改正文/);
       assert.match(rendered, /来源正文也已补查/);

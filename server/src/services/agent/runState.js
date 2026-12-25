@@ -1,4 +1,5 @@
 import { filterMeaningfulChanges } from './changesets.js';
+import { fileReviewKind } from './fileReview.js';
 import { checkCompilationFreshness, expireWorkspaceReads } from './tools.js';
 import { scanFileChanges } from './fileState.js';
 import { renderAffectingPaths } from './workflowGraph.js';
@@ -75,6 +76,7 @@ export function createRunState({
     narrations: [],
     readPaths: new Set(),
     workspacePaths: new Set(),
+    workspaceDeletionPaths: new Set(),
     workspaceCompiledPaths: new Map(),
     workspaceBuildLog: null,
     changedPaths: [],
@@ -172,10 +174,19 @@ export function createRunState({
     },
 
     evidence() {
+      const pendingDeletionPaths = [], pendingAssetPaths = [];
+      for (const file of ctx.changesetBuffer) {
+        if (file.before === file.after) continue;
+        const review = fileReviewKind(file);
+        if (review === 'delete') pendingDeletionPaths.push(file.path);
+        else if (review) pendingAssetPaths.push(file.path);
+      }
       return {
         changedPaths: state.changedPaths,
+        pendingDeletionPaths, pendingAssetPaths,
         renderChangedPaths: state.renderChangedPaths,
         workspacePaths: state.workspacePaths,
+        workspaceDeletionPaths: state.workspaceDeletionPaths,
         workspaceCompiledPaths: state.workspaceCompiledPaths,
         workspaceBuildLog: state.workspaceBuildLog,
         readPaths: state.currentReadPaths(),

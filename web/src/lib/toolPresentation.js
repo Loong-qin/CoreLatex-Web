@@ -1,4 +1,4 @@
-import { toolLabel, toolKind } from './toolMetadata.js';
+import { toolLabel, toolKind, fileOperationSummary } from './toolMetadata.js';
 
 // The presentation layer never renders tool payloads directly: history can contain
 // credentials, image bytes, truncated JSON, or provider-specific result shapes.
@@ -75,6 +75,9 @@ export function toolPresentation({ name = '', input, result, display, state = 'o
     // Stored titles may predate localization or come from an external provider.
     // The tool identity is stable; its current Chinese label is authoritative.
     if (name) shown.title = sanitizeToolText(toolLabel(name), 500);
+    if (name === 'delete_file' && (object(result)?.scope === 'workspace' || String(object(input)?.path || '').startsWith('_workspace/'))) {
+      shown.title = '删除工作区文件';
+    }
     const structured = shown.kind === 'generic' && object(shown.text);
     if (structured) {
       const readable = toolPresentation({ name, input, result: structured, state });
@@ -105,10 +108,12 @@ export function toolPresentation({ name = '', input, result, display, state = 'o
       add('命令', args.command || args.script || data.command); add('退出码', data.exitCode);
       if (data.stderr) d.text += `\n\n标准错误输出\n${text(data.stderr)}`;
     }
-    if (kind === 'edit') {
-      d.summary = data.changed === false ? '未产生文件修改' : data.staged === true ? '执行时已暂存文件修改' : data.applied === true ? '执行时已写入工作区' : '历史记录未保存可核对的修改状态';
-      if (state !== 'error' && typeof data.before === 'string' && typeof data.after === 'string') { d.before = data.before; d.after = data.after; }
-      else if (state !== 'error') d.notice = '此历史记录未保存修改前后内容。';
+    if (kind === 'edit' && state === 'ok') {
+      const summary = fileOperationSummary(name, data);
+      d.summary = summary || (data.changed === false ? '未产生文件修改' : data.staged === true ? '执行时已暂存文件修改' : data.applied === true ? '执行时已写入工作区' : '历史记录未保存可核对的修改状态');
+      if (summary) d.outcome = data.changed === false ? 'no-change' : data.applied ? 'applied' : 'staged';
+      else if (typeof data.before === 'string' && typeof data.after === 'string') { d.before = data.before; d.after = data.after; }
+      else d.notice = '此历史记录未保存修改前后内容。';
     }
     if (!d.text && !d.items.length && kind === 'generic') {
       for (const [key, value] of Object.entries(data).slice(0, 16)) if (!SECRET.test(key) && !IMAGE_KEY.test(key) && !(data.type === 'image' && key === 'data') && ['string', 'number', 'boolean'].includes(typeof value)) add(key, String(value));

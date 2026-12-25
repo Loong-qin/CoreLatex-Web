@@ -14,7 +14,7 @@ import { projectDir } from '../config.js';
 import { requireProjectAccess } from '../access.js';
 import { asyncHandler, HttpError, safeJoin } from '../util.js';
 import { runAgent } from '../services/agent/agentLoop.js';
-import { getChangeset, getFileDiff, applyChangeset, acceptChangeset, revertChangeset, listChangesets, ensureReviewBase, getReviewBase, setReviewBase, deleteReviewBase, reviewBaseFallback, getReviewSnapshot, resolveReviewHunk, updateReviewBase, resolveReviewFiles } from '../services/agent/changesets.js';
+import { getChangeset, getFileDiff, getFilePreview, applyChangeset, acceptChangeset, revertChangeset, restoreDeletedFile, listChangesets, ensureReviewBase, getReviewBase, setReviewBase, deleteReviewBase, reviewBaseFallback, getReviewSnapshot, resolveReviewHunk, updateReviewBase, resolveReviewFiles } from '../services/agent/changesets.js';
 import { listSkills, importSkillZip, importSkillFiles, deleteSkill, createSkill, batchSkills, readSkillContent, writeSkillContent } from '../services/agent/skills.js';
 import { getMcpTools } from '../services/agent/mcp.js';
 import { compressHistoryIfNeeded, contextModelKey } from '../services/agent/context.js';
@@ -841,7 +841,7 @@ router.post('/:id/changesets/:cid/apply', asyncHandler(async (req, res) => {
   loadProjectChangeset(db, project.id, cid);
   const filePath = req.body?.filePath ? String(req.body.filePath) : undefined;
   const expectedRevision = req.body?.expectedRevision;
-  const result = applyChangeset(cid, { filePath, expectedRevision });
+  const result = applyChangeset(cid, { filePath, expectedRevision, manual: true });
   if (result.skipped.length) {
     throw new HttpError(409, `文件在提案生成后已有重叠编辑，请在「审查提案」中核对差异后再应用：${result.skipped.join('、')}`);
   }
@@ -853,7 +853,16 @@ router.post('/:id/changesets/:cid/accept', asyncHandler(async (req, res) => {
   const db = getDb();
   loadProjectChangeset(db, project.id, req.params.cid);
   const filePath = req.body?.filePath ? String(req.body.filePath) : undefined;
-  res.json({ changeset: acceptChangeset(Number(req.params.cid), filePath, req.body?.expectedRevision, req.body?.reviewedContentHash) });
+  res.json({ changeset: acceptChangeset(Number(req.params.cid), filePath, req.body?.expectedRevision,
+    req.body?.reviewedContentHash, req.body?.confirmDeletion === true, req.body?.confirmFile === true) });
+}));
+
+router.post('/:id/changesets/:cid/restore', asyncHandler(async (req, res) => {
+  const { project } = requireProjectAccess(req.user, req.params.id, { write: true });
+  const cs = loadProjectChangeset(getDb(), project.id, req.params.cid);
+  const { filePath, expectedRevision } = req.body || {};
+  if (typeof filePath !== 'string' || !filePath) throw new HttpError(400, '请选择要恢复的文件');
+  res.json({ changeset: restoreDeletedFile(cs.id, filePath, expectedRevision) });
 }));
 
 router.post('/:id/changesets/:cid/revert', asyncHandler(async (req, res) => {
@@ -862,6 +871,23 @@ router.post('/:id/changesets/:cid/revert', asyncHandler(async (req, res) => {
   loadProjectChangeset(db, project.id, req.params.cid);
   const filePath = req.body?.filePath ? String(req.body.filePath) : undefined;
   res.json({ changeset: revertChangeset(Number(req.params.cid), filePath, req.body?.expectedRevision) });
+}));
+
+router.get('/:id/changesets/:cid/preview', asyncHandler(async (req, res) => {
+  const { project } = requireProjectAccess(req.user, req.params.id);
+  const cs = loadProjectChangeset(getDb(), project.id, req.params.cid);
+  const { file, side, revision, hash } = req.query;
+  if (typeof file !== 'string' || !file) throw new HttpError(400, '缺少 file 参数');
+  const preview = getFilePreview(cs.id, file, side, revision, hash);
+  // Preview clients load these bytes as blobs. Never serve an uploaded SVG
+  // or an arbitrary attachment as an active same-origin page.
+  res.set({
+    'Cache-Control': 'private, no-store',
+    'Content-Type': preview.type,
+    'Content-Disposition': 'attachment',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+  }).send(preview.bytes);
 }));
 
 router.get('/:id/changesets/:cid/diff', asyncHandler(async (req, res) => {

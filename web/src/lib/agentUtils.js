@@ -1,6 +1,6 @@
 // CoreAgent 面板相关的纯函数工具（抽出以便单测）
 import { toolPresentation, technicalToolText, sanitizeToolText } from './toolPresentation.js';
-import { TOOL_METADATA, toolLabel } from './toolMetadata.js';
+import { TOOL_METADATA, toolLabel, fileOperationSummary } from './toolMetadata.js';
 
 /** 截断上下文文本，超长时追加截断标记。 */
 export function truncateContext(s, max = 12000) {
@@ -60,6 +60,7 @@ const TOOL_ICONS = {
   view_image: 'View',
   write_file: 'DocumentAdd',
   edit_file: 'EditPen',
+  delete_file: 'Delete',
   copy_to_project: 'CopyDocument',
   run_in_workspace: 'Monitor',
   get_document_context: 'View',
@@ -140,7 +141,7 @@ export function toolResultKind(result) {
   return /"error"\s*:/.test(s) ? 'error' : 'ok';
 }
 
-const FILE_MUTATION_TOOLS = new Set(['edit_file', 'write_file', 'copy_to_project']);
+const FILE_MUTATION_TOOLS = new Set(['edit_file', 'write_file', 'delete_file', 'copy_to_project']);
 function resultObject(result) {
   if (result && typeof result === 'object') return result;
   if (typeof result !== 'string') return null;
@@ -149,14 +150,17 @@ function resultObject(result) {
 
 // An attempted tool invocation is not evidence that a file changed. The backend
 // supplies explicit net-difference and persistence fields for mutation tools.
-function toolOutcomeLabel(name, state, result) {
+function toolOutcomeLabel(name, state, result, input) {
   const phrase = toolPhrase(name);
-  const action = phrase.replace(/^已/, '');
+  const workspaceDelete = name === 'delete_file' && String(input?.path || '').startsWith('_workspace/');
+  const action = workspaceDelete ? '删除工作区文件' : phrase.replace(/^已/, '');
   if (state === 'running') return phrase.startsWith('已') ? `正在${action}` : `${phrase}执行中`;
   if (state === 'error') return `${action}失败`;
   if (state === 'cancelled') return `已取消${action}`;
   if (!FILE_MUTATION_TOOLS.has(name)) return phrase;
   const outcome = resultObject(result);
+  const summary = fileOperationSummary(name, outcome);
+  if (summary) return summary;
   if (outcome?.changed === false) return '未产生文件修改';
   if (outcome?.changed === true && outcome.staged === true) return '已暂存文件修改';
   if (outcome?.changed === true && outcome.applied === true) {
@@ -298,7 +302,7 @@ function toolRow(call) {
   const display = toolPresentation({ name, input: call?.input, result: raw, display: call?.display, state });
   const agentId = typeof call?.agentId === 'string' ? call.agentId : '';
   const agentLabel = agentId ? sanitizeToolText(call.agentLabel || `协作智能体（${agentId}）`, 160) : '';
-  const ordinaryLabel = display.title || toolOutcomeLabel(name, state, raw);
+  const ordinaryLabel = display.title || toolOutcomeLabel(name, state, raw, call?.input);
   return {
     kind: 'tool',
     ...pickAgentMetadata(call),

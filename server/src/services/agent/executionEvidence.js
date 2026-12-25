@@ -50,6 +50,27 @@ function pathsOf(value) {
   if (typeof value === 'string') value = [value];
   return new Set(Array.from(value, normalizePath).filter(Boolean));
 }
+
+// A pending file proposal cannot prove a disk change. Editing a reference,
+// caption or paragraph remains an ordinary manuscript edit.
+const DRAFT_ACTION = /提案|申请|请求|建议|暂存|提交审核|待删除|标记为|草稿|\b(?:request|proposal|draft|staged)\b(?![./])/i;
+const CONTENT_ACTION = /引用|段落|句子|正文|注释|内容|图注|行号|段中|\\(?:input|include)|\b(?:references?|paragraphs?|lines?|captions?|comments?)\b/i;
+const ASSET_OBJECT = /图像|图片|图稿|插图|资源|二进制|PDF|\b(?:images?|figures?|assets?|graphics?)\b/i;
+function completedDeletion(clean, paths) {
+  if (DRAFT_ACTION.test(clean) || CONTENT_ACTION.test(clean)) return null;
+  const match = /已(?:经)?(?:成功|完成|被|(?:将|把|从).{0,160})?(?:删除|删掉|移除)|(?:删除|删掉|移除)了|(?:删除|移除)(?:已(?:经)?)?(?:完毕|成功|完成)|(?:^\s*|\b(?:I|we|was|were|been|is|are)\s+(?:(?:have|already|successfully)\s+)*)(?:deleted|removed)\b/i.exec(clean);
+  if (!match || paths.length || ASSET_OBJECT.test(clean) || /文件|工作区|\b(?:files?|workspace)\b/i.test(clean)) return match;
+  // A bare “已删除” following a proposal also claims a completed operation.
+  const bare = /^(?:我(?:们)?|本轮|本次|此次)*(?:已(?:经)?(?:成功)?(?:删除|删掉|移除)|删除(?:已)?完成)了?$/;
+  return bare.test(clean.replace(/[\s*]/g, '')) ? match : null;
+}
+
+function pendingAssetClaim(clean, paths, pending) {
+  if (!pending.size || DRAFT_ACTION.test(clean) || CONTENT_ACTION.test(clean)) return null;
+  if (paths.length ? !paths.some(path => pending.has(path)) : !ASSET_OBJECT.test(clean)) return null;
+  return /已(?:经)?(?:成功|完成|被|(?:将|把).{0,160})?(?:替换|更新|新增|添加|加入|写入|复制|覆盖|生效|应用)|(?:替换|新增|添加|覆盖)(?:已(?:经)?)?(?:完成|成功|生效)|(?:^\s*|\b(?:I|we|was|were|been|is|are)\s+(?:(?:have|already|successfully)\s+)*)(?:replaced|updated|added|copied|applied|saved|overwritten)\b/i.exec(clean);
+}
+
 function evidenceSets(evidence = {}) {
   const changed = pathsOf(evidence.changedPaths), workspace = pathsOf(evidence.workspacePaths);
   return { changed, workspace, edited: new Set([...changed, ...workspace]),
@@ -66,7 +87,7 @@ function filePaths(text, known, includeReferences = false) {
   const mentions = [];
   for (const match of text.matchAll(/`([^`\n]+)`|[“「"]([^”」"\n]+)[”」"]/g)) {
     const path = normalizePath(match[1] || match[2]);
-    if (FILE_END.test(path) && !/^https?:/i.test(path)) mentions.push({ path, start: match.index, end: match.index + match[0].length });
+    if (path.startsWith('_workspace/') || (FILE_END.test(path) && !/^https?:/i.test(path))) mentions.push({ path, start: match.index, end: match.index + match[0].length });
   }
   for (const match of text.matchAll(BARE_PATH)) {
     const rawPath = match[0].replace(PATH_ACTION_PREFIX, '');
@@ -196,8 +217,11 @@ function isProvidedTextRead(raw, paths) {
  */
 export function assessExecutionClaims(text, evidence = {}) {
   const source = String(text ?? ''), sets = evidenceSets(evidence), issues = [];
+  const pendingDeletions = pathsOf(evidence.pendingDeletionPaths);
+  const pendingAssets = pathsOf(evidence.pendingAssetPaths);
+  const workspaceDeletions = pathsOf(evidence.workspaceDeletionPaths);
   const workspaceCompiled = pathsOf(evidence.workspaceCompiledPaths);
-  const known = new Set([...sets.edited, ...sets.reads, ...sets.applied, ...workspaceCompiled]);
+  const known = new Set([...sets.edited, ...sets.reads, ...sets.applied, ...workspaceCompiled, ...pendingDeletions, ...pendingAssets, ...workspaceDeletions]);
   const statusFacts = { reads: sets.reads, reviewStatusOnly: evidence.reviewStatusOnly === true };
   let hasClaims = false, previousEditMode = null, previousPast = false;
   let previousTime = false, previousStatePaths = null, previousWasState = false;
@@ -226,9 +250,13 @@ export function assessExecutionClaims(text, evidence = {}) {
       const leadPaths = filePaths(raw, known, true);
       if (workspaceScopeLead(clean, leadPaths)) workspaceLead = { clean, paths: leadPaths };
     }
+    const workspaceTarget = paths.length ? paths.every(path => path.startsWith('_workspace/')) : /工作区|\bworkspace\b|_workspace\//i.test(clean);
+    const pendingDelete = pendingDeletions.size && (!paths.length || paths.some(path => pendingDeletions.has(path)));
+    const deletionMatch = (workspaceTarget || pendingDelete) && completedDeletion(clean, paths);
+    const assetMatch = !workspaceTarget && pendingAssetClaim(clean, paths, pendingAssets);
     const editMatch = EDIT.exec(clean) || EDIT_FOLLOWING_REQUEST.exec(clean),
       reviewMatch = REVIEW.exec(clean) || reviewRequest(raw, clean, paths, previousEditMode, previousWasState),
-      appliedMatch = APPLIED.exec(clean) || (evidence.stagedOnly === true ? STAGED_APPLICATION.exec(clean) : null);
+      appliedMatch = deletionMatch || assetMatch || APPLIED.exec(clean) || (evidence.stagedOnly === true ? STAGED_APPLICATION.exec(clean) : null);
     const bareEdit = bareEditMatch(raw, clean, paths, previousPast, before);
     const listOnly = previousEditMode && paths.length && !clean.replace(/[`'"“”「」\s\w./\\+-]/g, '').replace(/(?:和|及|与|等|文件)/g, '').trim();
     const claim = appliedMatch || reviewMatch || editMatch || bareEdit || (listOnly ? { index: 0, 0: '' } : null);
@@ -243,7 +271,9 @@ export function assessExecutionClaims(text, evidence = {}) {
       previousWasState = Boolean(observed) || earlierOrOtherActor(clean, claim, inheritedTime);
       if (!previousWasState) {
         let supported = mode === 'review' ? sets.changed : mode === 'applied' ? sets.applied : sets.edited;
-        if (/应用(?:到|至)项目|正式(?:项目|稿件|文件)|\b(?:main|official) project\b/i.test(clean)) {
+        if (deletionMatch && workspaceTarget) {
+          supported = workspaceDeletions;
+        } else if (deletionMatch || assetMatch || /应用(?:到|至)项目|正式(?:项目|稿件|文件)|\b(?:main|official) project\b/i.test(clean)) {
           supported = mode === 'applied' ? pathsOf(evidence.appliedPaths) : sets.changed;
         }
         check('edit', mode, raw, paths, supported, start, end);

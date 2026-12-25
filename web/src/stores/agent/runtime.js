@@ -196,11 +196,12 @@ export function prepareRunModel(store, projectId) {
 export function workspaceMutationFromTool(event, started) {
   if (!['end', 'error', 'cancelled'].includes(event.status)) return false;
   if (['run_in_workspace', 'run_skill_script'].includes(event.name)) return true;
-  if (event.status !== 'end' || !['write_file', 'edit_file', 'copy_to_project'].includes(event.name)) return false;
+  if (event.status !== 'end' || !['write_file', 'edit_file', 'delete_file', 'copy_to_project'].includes(event.name)) return false;
   const raw = event.result ?? event.detail;
   let result = raw && typeof raw === 'object' ? raw : null;
   if (!result && typeof raw === 'string') { try { result = JSON.parse(raw); } catch { /* 忽略非 JSON */ } }
   if (result?.error || result?.changed === false || result?.scope === 'project') return false;
+  if (event.name === 'delete_file') return result?.scope === 'workspace' && result.changed === true && result.applied === true;
   if (result?.scope === 'workspace') return result.applied !== false;
   const input = event.input || started?.input || {};
   const target = String(result?.path || (event.name === 'copy_to_project' ? input.targetPath : input.path) || '')

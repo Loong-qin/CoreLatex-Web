@@ -8,7 +8,8 @@ import { useUiStore } from '../../stores/ui.js';
 import { api, fmtBytes } from '../../api.js';
 import { reviewHunksFor } from '../../lib/diffDecorations.js';
 import { buildDiffRows } from '../../lib/diffRows.js';
-import { groupPendingChangesetFiles } from '../../lib/changesetUtils.js';
+import { fileReviewKind, fileReviewLabel, groupPendingChangesetFiles } from '../../lib/changesetUtils.js';
+import FileReview from './FileReview.vue';
 
 const store = useEditorStore();
 const ui = useUiStore();
@@ -18,9 +19,15 @@ const operationBusy = computed(() => busy.value || !!store.reviewBusy || !!store
 
 // 按文件聚合所有未确认变更集的修改（同文件多轮修改合并为一个审阅条目）
 const fileGroups = computed(() => groupPendingChangesetFiles(store.pendingChangesets));
+const fileReview = ref(null);
+const fileReviews = computed(() => fileGroups.value.flatMap(g => g.fileReviews));
+const reviewSize = item => item.kind === 'replace'
+  ? `${fmtBytes(item.beforeBytes ?? 0)} → ${fmtBytes(item.afterBytes ?? 0)}`
+  : fmtBytes((item.kind === 'add' ? item.afterBytes : item.beforeBytes) ?? 0);
+const hasEdits = computed(() => fileGroups.value.some(g => g.changesetIds.length));
 const staleDrafts = computed(() => [...store.reviewDrafts].filter(([, draft]) => draft.stale));
 const draftCount = path => Object.keys(store.reviewDrafts.get(path)?.edits || {}).length;
-const hasDraftConflict = computed(() => fileGroups.value.some(g => store.reviewDrafts.get(g.filePath)?.stale));
+const hasDraftConflict = computed(() => fileGroups.value.some(g => g.changesetIds.length && store.reviewDrafts.get(g.filePath)?.stale));
 const editableReview = computed(() => {
   const dr = store.diffReview;
   return dr?.applied && dr.reviewProof && dr.filePath === store.activeFile && dr.hunks.some(h => h.adds)
@@ -75,10 +82,11 @@ async function run(fn, msg, onConflict) {
 const keepAll = () => run(async () => {
   if (await store.resolvePendingChangesets('accept') === false) return false;
   store.closeDiffReview();
-}, '已保留全部待审修改');
+}, fileReviews.value.length ? '已保留其他修改，文件变更仍待审核' : '已保留全部待审修改');
 const discardAll = () => run(async () => {
-  const warning = fileGroups.value.some(g => draftCount(g.filePath)) ? '这些修改中的手改草稿也会一并撤销。' : '';
-  const ok = await ui.confirm(`将撤销全部待审的 AI 修改，相关文件恢复到修改前内容。${warning}确定继续？`, '撤销全部修改', { confirmText: '全部撤销', type: 'warning' });
+  const warning = fileGroups.value.some(g => g.changesetIds.length && draftCount(g.filePath)) ? '这些修改中的手改草稿也会一并撤销。' : '';
+  const excluded = fileReviews.value.length ? '需要单独审核的文件变更将保持原状。' : '';
+  const ok = await ui.confirm(`将撤销全部待审的 AI 修改，相关文件恢复到修改前内容。${excluded}${warning}确定继续？`, '撤销全部修改', { confirmText: '全部撤销', type: 'warning' });
   if (!ok) return false;
   if (await store.resolvePendingChangesets('revert') === false) return false;
   // 撤销后审阅与指向已删除文件的标签都不再有意义（如 AI 新建的文件被撤销删除）；
@@ -93,7 +101,7 @@ const discardAll = () => run(async () => {
   for (const f of [...store.openFiles]) {
     if (!f.startsWith('_workspace/') && !paths.has(f)) store.closeFile(f);
   }
-}, '已撤销全部待审修改');
+}, fileReviews.value.length ? '已撤销其他修改，文件变更仍待审核' : '已撤销全部待审修改');
 
 // 审查：在编辑区内直接展示行内 diff（仅非审阅态显示入口，审阅中靠 ‹ › 切换修改块）；
 // 审阅态存在但修改块为空（如热更新后的残留状态）→ 点「全部保存」退出后可重新进入审阅。
@@ -139,6 +147,11 @@ async function openProposals(g, updated = false) {
   try {
     const diffs = await store.loadProposalDiffs(g.proposalIds, g.filePath);
     if (request !== proposalRequest || !store.isCurrentProject(projectId, projectVersion)) return;
+    if (diffs.some(fileReviewKind)) {
+      closeProposals();
+      await store.loadPendingChangesets();
+      return;
+    }
     proposalReview.value.items = diffs.map(({ id, proposalRevision, binary, beforeBytes, afterBytes, before, after, reviewedContentHash }) => {
       const target = { id, proposalRevision: proposalRevision ?? 0 };
       return binary ? { ...target, binary, beforeBytes, afterBytes }
@@ -244,11 +257,11 @@ watch(() => store.lastSubmittedProposalSeq, (seq) => { if (seq > 0) collapsed.va
 watch(() => store.proposalReviewRequest, async (req) => {
   if (!req) return;
   collapsed.value = false;
-  const groups = fileGroups.value;
-  const target = (req.filePath ? groups.find((g) => g.filePath === req.filePath && g.proposalIds.length) : null)
-    || groups.find((g) => g.proposalIds.length);
+  const groups = fileGroups.value.filter(g => g.proposalIds.length || g.fileReviews.length);
+  const target = groups.find(g => g.filePath === req.filePath) || groups[0];
   store.clearProposalReviewRequest();
-  if (target) await openProposals(target);
+  if (target?.fileReviews.length) fileReview.value?.open(target.fileReviews[0]);
+  else if (target) await openProposals(target);
 });
 </script>
 
@@ -265,12 +278,13 @@ watch(() => store.proposalReviewRequest, async (req) => {
       </button>
       <span class="cs-title">合并更改</span>
       <span v-if="editableReview" class="muted cs-mode" title="红色原文和未改动的行只读。手改草稿保留后才写入正文并参与编译。">仅绿色区域可编辑</span>
+      <span v-else-if="fileReviews.length" class="cs-mode">{{ fileReviews.length }} 项文件变更需单独审核</span>
       <span v-else class="muted cs-mode">{{ fileGroups.some((g) => !g.applied) ? '含待应用提案' : '已应用，待审阅' }}</span>
       <span class="cs-summary muted">{{ fileGroups.length }} 个文件<template v-if="totals.adds || totals.dels"> · <span class="adds mono">+{{ totals.adds }}</span> <span class="dels mono">-{{ totals.dels }}</span></template></span>
       <span class="cs-actions">
         <el-button v-if="store.diffReview" text size="small" :disabled="operationBusy" title="暂存手改草稿，返回正文编辑。修改正文后需重新核对草稿。" @click="store.closeDiffReview()">退出审阅</el-button>
-        <el-button text type="danger" size="small" :disabled="store.readOnly || operationBusy || hasDraftConflict" @click="discardAll">全部撤销</el-button>
-        <el-button type="primary" size="small" :disabled="store.readOnly || operationBusy || hasDraftConflict" @click="keepAll">全部保留</el-button>
+        <el-button v-if="hasEdits" text type="danger" size="small" :disabled="store.readOnly || operationBusy || hasDraftConflict" @click="discardAll">{{ fileReviews.length ? '撤销其他修改' : '全部撤销' }}</el-button>
+        <el-button v-if="hasEdits" type="primary" size="small" :disabled="store.readOnly || operationBusy || hasDraftConflict" @click="keepAll">{{ fileReviews.length ? '保留其他修改' : '全部保留' }}</el-button>
       </span>
     </div>
     <div v-show="!collapsed" id="cs-list" class="cs-list">
@@ -280,8 +294,10 @@ watch(() => store.proposalReviewRequest, async (req) => {
       <span v-if="draftCount(g.filePath) && !store.reviewDrafts.get(g.filePath).stale" class="draft-note">
         手改 {{ draftCount(g.filePath) }} 处 · {{ store.reviewDraftStorageError ? '仅存于内存' : '保留后写入' }}
       </span>
-      <el-tag size="small" type="warning" effect="plain" class="badge">{{ g.applied ? '已应用' : g.appliedIds.length ? '部分待应用' : '待应用' }}</el-tag>
-      <span v-if="g.binary" class="muted">二进制文件 · {{ fmtBytes(g.beforeBytes ?? 0) }} → {{ fmtBytes(g.afterBytes ?? 0) }}</span>
+      <el-tag v-for="item in g.fileReviews" :key="item.id" size="small" :type="item.kind === 'delete' ? 'danger' : 'warning'" effect="plain" class="badge">{{ item.applied ? '已' : '待' }}{{ fileReviewLabel(item.kind) }}</el-tag>
+      <el-tag v-if="g.changesetIds.length" size="small" type="warning" effect="plain" class="badge">{{ g.applied ? '已应用' : g.appliedIds.length ? '部分待应用' : '待应用' }}</el-tag>
+      <span v-if="!g.changesetIds.length" class="muted">{{ reviewSize(g.fileReviews[0]) }}</span>
+      <span v-else-if="g.binary" class="muted">二进制文件 · {{ fmtBytes(g.beforeBytes ?? 0) }} → {{ fmtBytes(g.afterBytes ?? 0) }}</span>
       <template v-else><span class="adds mono">+{{ displayCounts(g).adds }}</span><span class="dels mono">-{{ displayCounts(g).dels }}</span></template>
       <template v-if="g.binary && g.appliedIds.length">
         <el-button size="small" :disabled="operationBusy" @click="resolveBinary(g, false)">撤销文件</el-button>
@@ -318,6 +334,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
       <el-button v-if="!g.binary && g.appliedIds.length && !reviewingFile(g)" size="small" :disabled="operationBusy" @click="openDiff(g)">{{ g.proposalIds.length ? '审查已应用' : '审查' }}</el-button>
       <el-button v-if="!g.binary && g.proposalIds.length" size="small" type="primary" plain :disabled="operationBusy" @click="applyForInlineReview(g)">逐条审查</el-button>
       <el-button v-if="g.proposalIds.length" size="small" :disabled="operationBusy" @click="openProposals(g)">审查提案</el-button>
+      <el-button v-if="g.fileReviews.length" size="small" :type="g.fileReviews[0].kind === 'delete' ? 'danger' : 'primary'" plain :disabled="operationBusy" @click="fileReview.open(g.fileReviews[0])">审核{{ g.fileReviews.length > 1 ? '文件' : fileReviewLabel(g.fileReviews[0].kind) }}</el-button>
     </div>
     </div>
   </div>
@@ -343,6 +360,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
     </section>
     <template #footer><el-button @click="closeProposals">关闭</el-button></template>
   </el-dialog>
+  <FileReview ref="fileReview" :pending="fileReviews" :busy="operationBusy" />
 </template>
 
 <style scoped>

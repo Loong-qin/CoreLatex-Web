@@ -76,9 +76,15 @@ test('binary diffs carry the exact version even when both revisions have identic
   assert.equal(shown.proposalRevision, 0); f.revise();
   const next = (await request(f, 'GET', '/diff?file=' + f.file)).data;
   assert.equal(next.proposalRevision, 1); assert.equal(next.afterBytes, shown.afterBytes);
-  assert.equal((await request(f, 'POST', '/accept', { filePath: f.file, expectedRevision: shown.proposalRevision })).status, 409);
+  const approve = (expectedRevision, reviewedContentHash) => request(f, 'POST', '/accept', {
+    filePath: f.file, expectedRevision, reviewedContentHash, confirmFile: true,
+  });
+  assert.notEqual(shown.reviewedContentHash, next.reviewedContentHash);
+  assert.equal((await approve(shown.proposalRevision, next.reviewedContentHash)).status, 409);
+  assert.equal((await approve(next.proposalRevision, shown.reviewedContentHash)).status, 409);
+  assert.equal((await approve(next.proposalRevision)).status, 409);
   assert.equal(f.read(), f.before);
-  assert.equal((await request(f, 'POST', '/accept', { filePath: f.file, expectedRevision: next.proposalRevision })).status, 200);
+  assert.equal((await approve(next.proposalRevision, next.reviewedContentHash)).status, 200);
   assert.equal(f.read(), f.newer);
 });
 

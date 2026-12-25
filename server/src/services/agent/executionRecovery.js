@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 const deterministic = new Set(['FILE_READ_REQUIRED', 'FILE_CHANGED', 'DRAFT_BASE_CHANGED', 'READ_SCOPE_REQUIRED',
+  'FILE_DELETION_PENDING', 'DRAFT_EDIT_PENDING',
   'READ_SCOPE_TOO_LARGE', 'EDIT_SEARCH_NOT_FOUND', 'EDIT_SEARCH_AMBIGUOUS', 'STALE_FIX', 'REBASE_STALE', 'WORKFLOW_PRECONDITION']);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const canonical = value => value && typeof value === 'object'
