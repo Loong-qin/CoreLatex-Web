@@ -1,7 +1,7 @@
 <template>
   <div class="settings-page" :class="{ embedded: props.embedded }">
     <header class="settings-header">
-      <el-button v-if="!props.embedded" text type="button" @click="backToWorkspace">← 返回</el-button>
+      <el-button v-if="!props.embedded" text native-type="button" @click="backToWorkspace">← 返回</el-button>
       <div>
         <h1>设置</h1>
         <p>配置 CoreAgent、外部工具与个人账户。</p>
@@ -55,7 +55,7 @@
             @change="Object.assign(form.agentConfig, $event)" />
           <div class="switch-row">
             <span><strong>任务提醒声音</strong><small>任务需要你回答问题或成功完成时播放一次轻柔铃声。同一问题、历史记录和重连回放不会重复提醒。</small></span>
-            <div class="sound-controls"><el-button size="small" type="button" @click="previewSound">试听</el-button><el-switch v-model="form.agentConfig.completionSound" aria-label="任务提醒声音" /></div>
+            <div class="sound-controls"><el-button size="small" native-type="button" @click="previewSound">试听</el-button><el-switch v-model="form.agentConfig.completionSound" aria-label="任务提醒声音" /></div>
           </div>
           <div class="switch-row">
             <span><strong>中文注释支持</strong><small>添加忠实对应英文正文的完整中文译注，保留数字、条件、否定、引用和公式；修改正文时同步更新译注。</small></span>

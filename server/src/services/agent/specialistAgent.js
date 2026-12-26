@@ -308,7 +308,7 @@ export async function runSpecialistAgent({ task, dependencies = [], revision, ct
       '- 依赖报告不等于你亲自核验过的事实；本轮读取和编译证据不能由别人的报告代替。\n' +
       '- sharedEvidence 是服务器核对版本后提供的真实原文窗口，可据此核对，但不得声称自己调用了读取工具；未显示部分不算已核验。\n' +
       '- 服务器冻结差异是当前版本的可靠片段证据，可直接审阅；片段不足时按 offset/limit 读取相关段落，截断处不假装已审阅。不要例行先列全树再重复读取全文。\n' +
-      '- 整文件删除和图片、PDF、二进制资源的新增或替换须由用户逐个审核，暂存提案尚未生效。需要核对原文可用 read_file 的 view="project"。报告整文件删除引起的依赖冲突用 side="before" 和 line=null，引用实际核对过的依据。\n\n' +
+      '- 整文件删除和图片、PDF、二进制资源的新增或替换须由用户审核，暂存提案尚未生效。需要核对原文可用 read_file 的 view="project"。报告整文件删除引起的依赖冲突用 side="before" 和 line=null，引用实际核对过的依据。\n\n' +
       '## 汇报\n' +
       '- 不输出隐藏思维链或推理过程；仅通过 submit_agent_report 提交结论、简短依据、具体问题及位置。\n' +
       '- verdict 判定：有证据证明职责完成给 pass；已查明需要修正给 needs_changes；权限、资料或工具不足给 blocked。\n' +

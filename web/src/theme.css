@@ -412,8 +412,39 @@ input:not(.el-input__inner):not(.el-select__input):focus-visible, textarea:not(.
 .el-dialog__body .el-form-item__content { min-width: 0; }
 .el-dialog__body .el-input-number { max-width: 100%; }
 .el-popper.el-select__popper, .el-select-dropdown { max-width: calc(100vw - 16px); }
-.el-message-box { max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; }
-.el-message-box__message { overflow-wrap: anywhere; }
+/* MessageBox uses width:100% inside a padded overlay. Keep the component's
+   reading width on wide windows and let only the message scroll on short ones. */
+.el-message-box {
+  --el-messagebox-padding-primary: clamp(16px, 3vw, 22px);
+  display: inline-flex;
+  flex-direction: column;
+  max-width: min(100%, var(--el-messagebox-width, 420px));
+  max-height: min(520px, calc(100dvh - 32px));
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.el-message-box__header, .el-message-box__btns { flex: none; }
+.el-message-box__header { padding-bottom: 12px; }
+.el-message-box__title { font-weight: 650; font-size: 17px; line-height: 1.45; }
+.el-message-box__headerbtn { top: calc(var(--el-messagebox-padding-primary) - 8px); right: calc(var(--el-messagebox-padding-primary) - 10px); }
+.el-message-box__content {
+  min-height: 1.7em;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding-block: 8px;
+}
+.el-message-box__container { align-items: flex-start; gap: 10px; }
+.el-message-box__container .el-message-box__status { flex: none; font-size: 20px; margin-top: 2px; }
+.el-message-box__message p { line-height: 1.7; white-space: pre-line; text-wrap: balance; }
+.el-message-box__input { padding-inline: 2px; }
+.el-message-box__btns { gap: 8px; }
+.el-message-box__btns .el-button { margin: 0; max-width: 100%; min-height: 32px; height: auto; white-space: normal; line-height: 1.35; }
+.el-message-box__btns .el-button > span, .el-message__content { min-width: 0; overflow-wrap: anywhere; }
+@media (max-height: 400px) {
+  .el-message-box { --el-messagebox-padding-primary: 12px; }
+  .el-message-box__header { padding-bottom: 8px; }
+}
 @media (max-height: 650px), (max-width: 520px) {
   .el-dialog { --el-dialog-padding-primary: 14px; }
   .el-select-dropdown .el-select-dropdown__wrap { max-height: min(274px, max(90px, 50dvh - 42px)); }

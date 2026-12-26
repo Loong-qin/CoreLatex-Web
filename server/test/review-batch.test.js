@@ -146,10 +146,10 @@ test('a later file write failure rolls back all files and review decisions toget
   const first = apply(f, 'old one\n', 'AI one\n', 'one.tex');
   const second = apply(f, 'old two\n', 'AI two\n', 'two.tex');
   const requests = [entry(f, 'one.tex'), entry(f, 'two.tex')];
-  const realRename = fs.renameSync;
-  t.mock.method(fs, 'renameSync', (source, destination) => {
-    if (String(source).endsWith('.after') && destination === path.join(f.dir, 'two.tex')) throw new Error('synthetic second-file rename failure');
-    return realRename(source, destination);
+  const realLink = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (source, destination) => {
+    if (String(source).endsWith('.after') && destination === path.join(f.dir, 'two.tex')) throw new Error('synthetic second-file installation failure');
+    return realLink(source, destination);
   });
   assert.throws(() => resolve(f, 'revert', requests), /synthetic second-file/);
   assert.equal(f.read('one.tex'), 'AI one\n'); assert.equal(f.read('two.tex'), 'AI two\n');

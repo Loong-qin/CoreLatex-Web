@@ -328,7 +328,7 @@ export function getToolDefinitions() {
         path: str('项目相对路径，如 figures/result.pdf 或 _workspace/figures/result.png'),
         page: { type: 'integer', minimum: 1, maximum: 2147483647, description: '仅用于 PDF，默认第 1 页' },
       }, ['path'])),
-    fn('delete_file', '删除一个现有普通文件。_workspace/ 内的文件直接删除，立即生效。正式项目文件（文本、图片、PDF 等不超过 20 MiB）仅暂存删除提案，须用户逐个审核确认。禁止删除主文件、目录、链接或系统文件。无需先读取文件内容。',
+    fn('delete_file', '删除一个现有普通文件。_workspace/ 内的文件直接删除，立即生效。正式项目文件（文本、图片、PDF 等不超过 20 MiB）仅暂存删除提案，须用户逐项或批量审核确认。禁止删除主文件、目录、链接或系统文件。无需先读取文件内容。',
       obj({ path: str('文件树中的完整项目相对路径，如 _workspace/tmp.png 或 figures/old.pdf') }, ['path'])),
     fn('write_file', '新建或整体覆写文件（_workspace/ 内直接写入立即生效，项目正式文件先暂存并进入变更审查）',
       obj({ path: str('项目相对路径，_workspace/ 开头则写入工作区'), content: str('完整的新文件内容'),
@@ -349,7 +349,7 @@ export function getToolDefinitions() {
           } },
         },
       } } }, ['tasks'])),
-    fn('copy_to_project', '把 _workspace/ 中的文件复制到指定位置。工作区内直接写入。正式项目中的图片、PDF 和二进制文件新增或替换须用户逐个审核后生效。',
+    fn('copy_to_project', '把 _workspace/ 中的文件复制到指定位置。工作区内直接写入。正式项目中的图片、PDF 和二进制文件新增或替换须用户审核后生效。',
       obj({ workspacePath: str('_workspace/ 内的相对路径（如 figures/a.pdf 或 _workspace/figures/a.pdf）'), targetPath: str('项目内目标相对路径') }, ['workspacePath', 'targetPath'])),
     fn('run_in_workspace', '在工作区执行 bash 或核验工作区 TeX 文件的独立编译。两种模式均需允许脚本，确认模式禁用，限时 60 秒。bash 工作目录并非安全沙箱。',
       obj({ command: str('要执行的 shell 命令，与 workspaceTex 二选一（编译工作区 .tex 副本请优先使用 workspaceTex 参数以获得受核验的工作区编译记录）'),
@@ -722,7 +722,7 @@ function projectWriteResult(ctx, rel, result) {
   return {
     path: rel, scope: 'project', ...result, applied: false, fileReview,
     text: !result.changed ? `${rel} 内容一致，未产生新修改`
-      : fileReview ? `已暂存${fileReview === 'add' ? '新增' : '替换'}文件 ${rel} 的提案，待用户逐个审核后生效。`
+      : fileReview ? `已暂存${fileReview === 'add' ? '新增' : '替换'}文件 ${rel} 的提案，待用户审核后生效。`
       : result.staged ? `已暂存对 ${rel} 的修改（尚未应用，对话结束后进入变更审查）`
       : `${rel} 已取消本轮暂存修改，该文件无待提交修改；本次未执行正式写盘`,
   };

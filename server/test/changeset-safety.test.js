@@ -388,7 +388,7 @@ test('legacy applied migration handles partial confirmation and remains idempote
 });
 
 for (const operation of ['apply', 'accept', 'revert']) {
-  test(operation + ' rolls back disk and DB when a later file rename fails', async (t) => {
+  test(operation + ' rolls back disk and DB when a later file installation fails', async (t) => {
     const f = fixture({ 'one.tex': 'one\n', 'two.tex': 'two\n' });
     const id = proposal(f, [
       { path: 'one.tex', before: 'one\n', after: 'AI one\n' },
@@ -399,14 +399,14 @@ for (const operation of ['apply', 'accept', 'revert']) {
     const observer = await connect(t, f, 'one.tex');
     const originalState = changes.getChangeset(id);
     const baseline = changes.getReviewBase(f.id, 'one.tex');
-    const rename = fs.renameSync;
+    const link = fs.linkSync;
     let injected = false;
-    fs.renameSync = (from, to) => {
+    fs.linkSync = (from, to) => {
       if (!injected && to === path.join(f.dir, 'two.tex') && String(from).endsWith('.after')) {
         injected = true;
         throw Object.assign(new Error('synthetic disk failure'), { code: 'EIO' });
       }
-      return rename(from, to);
+      return link(from, to);
     };
     try {
       assert.throws(() => ({
@@ -414,7 +414,7 @@ for (const operation of ['apply', 'accept', 'revert']) {
         accept: changes.acceptChangeset,
         revert: changes.revertChangeset,
       }[operation](id)), /synthetic disk failure/);
-    } finally { fs.renameSync = rename; }
+    } finally { fs.linkSync = link; }
     assert.equal(injected, true);
     assert.equal(f.read('one.tex'), originalOne);
     assert.equal(f.read('two.tex'), originalTwo);

@@ -154,7 +154,7 @@ export function buildResumeNote({ toolCalls, successfulEdits, lastNarration, pen
  * 收尾草稿发布与自动应用/审阅提案协调。
  * 默认模式（confirmBeforeApply=false）且用户仍有编辑权限时，无论正常完成还是中途停止/受阻，
  * 均直接通过 applyChangeset 写入可逆的滚动审阅基线，让用户在编辑器内逐条保留/撤销（或一键全部撤销）；
- * 删除及附件变更必须逐文件审核。普通修改在开启「确认后应用」、权限失效或存在人工并发重叠冲突时保持未应用提案。
+ * 删除及附件变更由用户逐项或批量审核确认。普通修改在开启「确认后应用」、权限失效或存在人工并发重叠冲突时保持未应用提案。
  */
 export function publishRunChangeset({ draft, reviewStatusOnly, confirmBeforeApply, aborted, runFailed, ensureWriteAccess }) {
   const published = reviewStatusOnly ? null : draft.preserveCheckpoint();
@@ -319,7 +319,7 @@ export async function finalizeRunDelivery({
     additions ? `${additions} 个新增附件待审核。` : '',
     replacements ? `${replacements} 个替换提案待审核，原件仍保留。` : '',
     deletionCount ? `有 ${deletionCount} 个文件待删除审核，原件仍保留。` : '',
-    '请在文件审核窗口逐个确认。',
+    '请逐项审核，或在「合并更改」中批量处理。',
   ].join('') : '';
 
   if (signal?.aborted) {

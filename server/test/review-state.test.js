@@ -146,13 +146,13 @@ test('edited decisions require signed new-side lines, valid text and the origina
 
 test('a failed hunk file transaction rolls back bytes, shadow, and revision', () => {
   const f = fixture('old\n'); ai(f, 'old\n', 'AI\n');
-  const snap = snapshot(f); const originalRename = fs.renameSync;
-  fs.renameSync = (from, to) => {
+  const snap = snapshot(f); const originalLink = fs.linkSync;
+  fs.linkSync = (from, to) => {
     if (String(from).endsWith('.after')) throw new Error('injected hunk write failure');
-    return originalRename(from, to);
+    return originalLink(from, to);
   };
   try { assert.throws(() => decide(f, snap, 'revert'), /injected hunk write failure/); }
-  finally { fs.renameSync = originalRename; }
+  finally { fs.linkSync = originalLink; }
   assert.equal(f.read(), 'AI\n'); assert.deepEqual(snapshot(f), snap);
 });
 

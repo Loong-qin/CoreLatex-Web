@@ -445,7 +445,7 @@ describe('atomic whole-file review grouping', () => {
     expect(api.get).toHaveBeenCalledTimes(3);
     expect(api.get).toHaveBeenLastCalledWith('/api/projects/a/changesets?status=pending', { cache: 'no-store' });
     expect(api.post).toHaveBeenCalledTimes(1);
-    expect(api.post).toHaveBeenCalledWith('/api/projects/a/review/resolve', { action: 'revert', reconcile: true, files: [
+    expect(api.post).toHaveBeenCalledWith('/api/projects/a/review/resolve-batch', { action: 'revert', reconcile: true, files: [
       { filePath: 'main.tex', revision: 7, current: 'main human + AI' }, { filePath: 'other.tex', revision: 8, current: 'other human + AI' },
     ] });
     expect(store.diffReview).toBeNull(); expect(store.pendingChangesets).toEqual([]); expect(store.reviewBusy).toBe(false);
@@ -480,19 +480,19 @@ describe('atomic whole-file review grouping', () => {
     expect(store.pendingChangesets).toContainEqual(proposal);
     expect(store.reviewBusy).toBe(false);
   });
-  it('separates unapplied proposals from the applied text batch and exposes a partial legacy failure', async () => {
+  it('binds pending proposals and applied text to one decision and preserves both on conflict', async () => {
     const store = setup(); const proposal = { ...changeset(4, 'proposal.tex'), applied: false };
     store.pendingChangesets.push(proposal);
-    api.post.mockImplementation(async path => {
-      if (path.endsWith('/review/resolve')) return { changesets: [proposal], results: [{ filePath: 'main.tex', pending: false, resolved: true }, { filePath: 'other.tex', pending: false, resolved: true }] };
-      throw Object.assign(new Error('proposal conflict'), { status: 409 });
-    });
+    api.post.mockRejectedValue(Object.assign(new Error('proposal conflict'), { status: 409 }));
     await expect(store.resolvePendingChangesets('accept')).rejects.toMatchObject({
-      status: 409, reviewPartial: true, reviewProposal: { id: 4, filePath: 'proposal.tex' },
+      status: 409, reviewProposal: { id: 4, filePath: 'proposal.tex' },
     });
-    expect(api.post.mock.calls[0][0]).toBe('/api/projects/a/review/resolve');
-    expect(api.post.mock.calls[1]).toEqual(['/api/projects/a/changesets/4/accept', { filePath: 'proposal.tex', expectedRevision: 0 }]);
-    expect(store.pendingChangesets).toEqual([proposal]); expect(store.reviewBusy).toBe(false);
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post).toHaveBeenCalledWith('/api/projects/a/review/resolve-batch', expect.objectContaining({
+      proposals: [{ id: 4, filePath: 'proposal.tex', expectedRevision: 0 }],
+      files: [expect.objectContaining({ filePath: 'main.tex' }), expect.objectContaining({ filePath: 'other.tex' })],
+    }));
+    expect(store.pendingChangesets.map(cs => cs.id)).toEqual([1, 2, 3, 4]); expect(store.reviewBusy).toBe(false);
   });
 });
 

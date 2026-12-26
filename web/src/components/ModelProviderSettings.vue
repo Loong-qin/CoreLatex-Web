@@ -207,7 +207,7 @@ async function test(modelId) {
       <template #footer><el-button @click="providerDialog = false">取消</el-button><el-button type="primary" @click="submitProvider">添加</el-button></template>
     </el-dialog>
     <el-dialog v-model="modelDialog" append-to-body title="模型配置" width="min(580px, 94vw)">
-      <el-form label-position="top" class="provider-form" @submit.prevent="submitModel">
+      <el-form label-position="top" class="provider-form model-form" @submit.prevent="submitModel">
         <el-form-item label="显示名称"><el-input v-model="modelDraft.name" placeholder="用于识别模型" /></el-form-item>
         <el-form-item label="API 模型标识" required><el-input v-model.trim="modelDraft.model" placeholder="服务商提供的模型名称" /></el-form-item>
         <el-form-item label="上下文长度"><el-input-number v-model="modelDraft.contextLength" :min="1024" :max="2000000" :step="1024" /></el-form-item>
@@ -332,6 +332,8 @@ async function test(modelId) {
 .provider-heading p { margin: 4px 0 0; font-size: 12px; line-height: 1.6; color: var(--fg-dim); }
 .provider-heading > .el-switch, .models-heading > .el-button { flex: none; }
 .provider-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
+/* The dialog is teleported outside the provider-detail query container. */
+.model-form { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
 .provider-form :deep(.el-form-item) { min-width: 0; margin-bottom: 17px; }
 .provider-form :deep(.el-form-item__label) { font-size: 12px; color: var(--fg); height: auto; line-height: 1.5; }
 .provider-form :deep(.el-select), .provider-form :deep(.el-input-number) { width: 100%; }

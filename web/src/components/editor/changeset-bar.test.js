@@ -198,6 +198,33 @@ describe('binary file review', () => {
 });
 
 describe('whole review actions', () => {
+  it.each([['应用', 'accept'], ['撤销', 'revert']])('uses %s for only the selected text file and leaves a different inline review open', async (label, action) => {
+    const { el, store } = await mount([cs(1, true, [file('main.tex', true), file('other.tex', true)])]);
+    store.diffReview = { filePath: 'other.tex', applied: true, hunks: [] };
+    await flush();
+    const [main, other] = el.querySelectorAll('.cs-file');
+    expect(button(other, label)).toBeUndefined();
+    button(main, label).click();
+    await flush();
+    expect(ui.confirm).not.toHaveBeenCalled();
+    expect(store.resolvePendingChangesets).toHaveBeenCalledTimes(1);
+    expect(store.resolvePendingChangesets).toHaveBeenCalledWith(action, { filePath: 'main.tex', isActive: expect.any(Function) });
+    expect(store.diffReview?.filePath).toBe('other.tex');
+  });
+
+  it('keeps a manual draft if discarding it is cancelled', async () => {
+    const { el, store } = await mount([cs(1, true, [file('main.tex', true)])]);
+    store.reviewDrafts.set('main.tex', { edits: { 0: '手改' } });
+    ui.confirm.mockResolvedValueOnce(false);
+    await flush();
+    button(el, '全部撤销').click();
+    await flush();
+    expect(ui.confirm).toHaveBeenCalledTimes(1);
+    expect(ui.confirm.mock.calls[0][0]).toContain('草稿');
+    expect(store.resolvePendingChangesets).not.toHaveBeenCalled();
+    expect(store.reviewDrafts.get('main.tex').edits).toEqual({ 0: '手改' });
+  });
+
   it('opens without a selected hunk and reports the remaining count while synchronizing', async () => {
     const { el, store } = await mount([cs(1, true, [file('a.tex', true)])]);
     store.activeFile = 'a.tex';
@@ -266,40 +293,43 @@ describe('whole review actions', () => {
   it('uses a single grouped store operation and suppresses rapid duplicate clicks', async () => {
     const { el, store } = await mount([cs(1, true, [file('a.tex', true)]), cs(2, true, [file('a.tex', true)])]);
     let finish; store.resolvePendingChangesets.mockReturnValue(new Promise(resolve => { finish = resolve; }));
-    const keep = button(el, '全部保留'); keep.click(); keep.click(); await nextTick();
-    expect(store.resolvePendingChangesets).toHaveBeenCalledTimes(1); expect(store.resolvePendingChangesets).toHaveBeenCalledWith('accept');
+    const apply = button(el, '全部应用'); apply.click(); apply.click(); await nextTick();
+    expect(store.resolvePendingChangesets).toHaveBeenCalledTimes(1);
+    expect(store.resolvePendingChangesets).toHaveBeenCalledWith('accept', expect.objectContaining({ isActive: expect.any(Function) }));
     expect(button(el, '全部撤销').disabled).toBe(true); expect(store.acceptChangeset).not.toHaveBeenCalled();
-    finish(true); await flush(); expect(ui.toast).toHaveBeenCalledTimes(1); expect(ui.toast).toHaveBeenCalledWith('已保留全部待审修改');
+    expect(ui.confirm).not.toHaveBeenCalled();
+    finish(true); await flush(); expect(ui.toast).toHaveBeenCalledTimes(1); expect(ui.toast).toHaveBeenCalledWith('已应用全部待审修改');
   });
-  it('refreshes legacy conflicts without presenting a version error or success toast', async () => {
+  it('refreshes and reports an unresolved conflict without showing a success toast', async () => {
     const { el, store } = await mount([cs(1, true, [file('a.tex', true)])]);
     store.diffReview = { filePath: 'a.tex', hunks: [] };
     store.refreshDiffReview = vi.fn().mockResolvedValue(false);
     store.resolvePendingChangesets.mockRejectedValue(Object.assign(new Error('文档已变化'), { status: 409 }));
     button(el, '全部撤销').click(); button(el, '全部撤销').click(); await flush();
+    expect(ui.confirm).not.toHaveBeenCalled();
     expect(store.resolvePendingChangesets).toHaveBeenCalledTimes(1);
     expect(store.loadPendingChangesets).toHaveBeenCalledTimes(1); expect(store.refreshDiffReview).toHaveBeenCalledWith({ quiet: true });
-    expect(ui.error).not.toHaveBeenCalled(); expect(ui.toast).not.toHaveBeenCalled();
+    expect(ui.error).toHaveBeenCalledWith('文档已变化'); expect(ui.toast).not.toHaveBeenCalled();
   });
 
   it('opens only the affected proposal preview after a batch needs overlap confirmation', async () => {
     const { el, store } = await mount([cs(1, false, [file('first.tex', false), file('second.tex', false)])]);
     api.get.mockResolvedValue({ before: 'my revision\n', after: 'new proposal\n', reviewedContentHash: 'shown-text' });
     store.resolvePendingChangesets.mockRejectedValue(Object.assign(new Error('正文变化'), {
-      status: 409, reviewProposal: { id: 1, filePath: 'second.tex' }, reviewPartial: true,
+      status: 409, reviewProposal: { id: 1, filePath: 'second.tex' },
     }));
-    button(el, '全部保留').click(); await flush();
+    button(el, '全部应用').click(); await flush();
     expect(store.acceptChangeset).not.toHaveBeenCalled();
     expect(el.querySelector('.test-dialog h3').textContent).toContain('second.tex');
     expect(el.querySelector('.proposal-diff').textContent).toContain('my revision');
     expect(ui.error).not.toHaveBeenCalled();
-    expect(ui.toast).toHaveBeenCalledWith('已处理部分修改，请核对余下的修改。', 'warn');
+    expect(ui.toast).not.toHaveBeenCalled();
   });
-  it('explains partial processing if a remaining proposal or binary conflicts', async () => {
+  it('reports rejected batches without claiming partial success', async () => {
     const { el, store } = await mount([cs(1, true, [file('a.tex', true)])]);
-    store.resolvePendingChangesets.mockRejectedValue(Object.assign(new Error('提案冲突'), { reviewPartial: true }));
-    button(el, '全部保留').click(); await flush();
-    expect(ui.error).toHaveBeenCalledTimes(1); expect(ui.error.mock.calls[0][0]).toContain('部分修改已处理'); expect(ui.toast).not.toHaveBeenCalled();
+    store.resolvePendingChangesets.mockRejectedValue(new Error('提案冲突'));
+    button(el, '全部应用').click(); await flush();
+    expect(ui.error).toHaveBeenCalledTimes(1); expect(ui.error).toHaveBeenCalledWith('提案冲突'); expect(ui.toast).not.toHaveBeenCalled();
   });
 });
 

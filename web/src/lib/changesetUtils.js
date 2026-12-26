@@ -1,7 +1,20 @@
 export const fileReviewKind = file => file?.deletion ? 'delete' : file?.fileReview;
 export const fileReviewLabel = kind => ({ add: '新增', replace: '替换', delete: '删除' })[kind] || '文件变更';
 
-// 整文件审核单独处理，即使旧版二进制已写入项目也不进入正文逐条审查。
+export function matchesProposal(item, diff) {
+  return fileReviewKind(diff) === item.kind && (diff.proposalRevision ?? 0) === item.proposalRevision
+    && (diff.applied == null || !!diff.applied === item.applied)
+    && (diff.filePath == null || diff.filePath === item.filePath);
+}
+
+// 只比较实际待审项。确认窗口打开或读取快照期间不把新收到的提案并入本次决定。
+export function reviewBatchKey(changesets) {
+  return JSON.stringify(changesets.flatMap(cs => (cs.files || [])
+    .filter(f => f.status === 'pending')
+    .map(f => [cs.id, cs.proposalRevision ?? 0, f.filePath, fileReviewKind(f), f.applied ?? cs.applied])));
+}
+
+// 已安装的附件也按整文件快照验证，不能当成可编辑的正文差异。
 export function changesetFileApplied(changeset, file) {
   if (fileReviewKind(file)) return false;
   return file?.applied == null ? changeset.applied !== false : !!file.applied;

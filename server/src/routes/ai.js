@@ -781,7 +781,9 @@ router.get('/:id/review/base', asyncHandler(async (req, res) => {
   res.json(getReviewSnapshot(project.id, file));
 }));
 
-router.post('/:id/review/resolve', asyncHandler(async (req, res) => {
+// Old servers ignore unknown body fields on /resolve. Give mixed decisions
+// a distinct endpoint so they can never silently commit just the text.
+router.post(['/:id/review/resolve', '/:id/review/resolve-batch'], asyncHandler(async (req, res) => {
   const { project } = requireProjectAccess(req.user, req.params.id, { write: true });
   res.json(resolveReviewFiles(project.id, req.body || {}));
 }));

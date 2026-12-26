@@ -256,15 +256,15 @@ describe('proposal resolution preserves the reviewed revision', () => {
     const initial = { ...cs(12, false, ['first.tex', 'second.tex']), proposalRevision: 2 };
     authority = [initial]; editor.pendingChangesets = structuredClone(authority);
     const firstWrite = deferred();
-    api.post.mockReturnValueOnce(firstWrite.promise).mockRejectedValueOnce(Object.assign(new Error('version changed'), { status: 409 }));
+    api.post.mockReturnValueOnce(firstWrite.promise);
     const operation = editor.resolvePendingChangesets(action); await flush();
-    const order = action === 'accept' ? ['first.tex', 'second.tex'] : ['second.tex', 'first.tex'];
-    expect(api.post).toHaveBeenNthCalledWith(1, `/api/projects/p/changesets/12/${action}`, { filePath: order[0], expectedRevision: 2 });
+    expect(api.post).toHaveBeenCalledWith('/api/projects/p/review/resolve-batch', { action, files: [], reconcile: true,
+      proposals: ['first.tex', 'second.tex'].map(filePath => ({ id: 12, filePath, expectedRevision: 2 })) });
     // A new same-id continuation arrives while the first request is suspended.
     authority = [{ ...initial, proposalRevision: 3 }]; editor.pendingChangesets = structuredClone(authority);
-    firstWrite.resolve({ changeset: structuredClone(authority[0]) });
-    await expect(operation).rejects.toMatchObject({ status: 409, reviewPartial: true });
-    expect(api.post).toHaveBeenNthCalledWith(2, `/api/projects/p/changesets/12/${action}`, { filePath: order[1], expectedRevision: 2 });
+    firstWrite.reject(Object.assign(new Error('version changed'), { status: 409 }));
+    await expect(operation).rejects.toMatchObject({ status: 409 });
+    expect(api.post).toHaveBeenCalledTimes(1);
     expect(editor.pendingChangesets[0].proposalRevision).toBe(3); expect(editor.reviewBusy).toBe(false);
   });
 });

@@ -528,16 +528,9 @@ function retryLastUserPrompt() {
 const pendingProposalGroups = computed(() =>
   groupPendingChangesetFiles(store.pendingChangesets).filter((group) => group.proposalIds.length || group.fileReviews.length),
 );
-async function openPendingProposalReview() {
-  const first = pendingProposalGroups.value[0];
-  if (!first) return;
-  if (!first.fileReviews.length && !first.binary && agent.settings?.agentConfig?.confirmBeforeApply !== true) {
-    try {
-      await store.applyProposalForReview(first.proposalIds, first.filePath);
-      return;
-    } catch { /* 重叠冲突时回落到提案对比弹窗 */ }
-  }
-  store.requestProposalReview(first.filePath);
+function openPendingProposalReview() {
+  // 恢复入口只展示待审内容，写入由用户在审阅界面明确选择。
+  if (panelActive.value && pendingProposalGroups.value.length) store.requestProposalReview();
 }
 function runInputLabel(message) {
   if (message.inputKind === 'answer') return '回答智能体 · 已接收';

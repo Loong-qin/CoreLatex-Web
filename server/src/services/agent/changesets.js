@@ -6,7 +6,8 @@ import { getDb } from '../../db.js';
 import { projectDir } from '../../config.js';
 import { touchProject } from '../../access.js';
 import { assertStorageQuota } from '../../quotas.js';
-import { flushProjectRooms, reloadProjectRooms, reloadProjectPathRooms, replaceProjectRoomContent } from '../../collab.js';
+import { flushProjectRooms, reloadProjectRooms } from '../../collab.js';
+import { commitFileBatch, conflictError, reviewFileTarget } from './fileBatch.js';
 import { checkDeletionTarget, projectAssetTarget, readDeletionTarget } from './deletePolicy.js';
 import { fileReviewFields, fileReviewHash, isReviewAssetPath, previewMimeType, rowReviewKind } from './fileReview.js';
 import { safeJoin, HttpError, isUtf8Text } from '../../util.js';
@@ -60,7 +61,9 @@ function refreshStatus(db, changesetId) {
 
 function currentContent(dir, filePath, encoding = 'utf8') {
   try {
-    const bytes = fs.readFileSync(safeJoin(dir, filePath));
+    const { abs, stat } = reviewFileTarget(dir, filePath);
+    if (!stat) return null;
+    const bytes = fs.readFileSync(abs);
     if (encoding === 'utf8' && !isUtf8Text(bytes)) {
       throw new HttpError(422, '无法按 UTF-8 文本合并当前文件：' + filePath);
     }
@@ -80,10 +83,6 @@ function oldestAppliedPending(db, projectId, filePath) {
 
 function refreshReviewBase(db, projectId, filePath, previousFirst) {
   rebuildRemainingReview(projectId, filePath);
-}
-
-function conflictError(paths) {
-  return new HttpError(409, `文件在变更生成后已被修改，请先处理冲突：${paths.join(', ')}`);
 }
 
 function isBinary(row) { return row.content_encoding === 'base64'; }
@@ -123,87 +122,8 @@ function markProposalApplied(db, plan) {
   }
 }
 
-/** Prepare all bytes first, then journal same-filesystem renames inside one DB transaction.
- * A write or DB failure restores every original before publishing collaborative updates.
- * If the filesystem also refuses rollback, keep the journal for manual recovery. */
-function commitFileBatch(db, cs, writes, commit) {
-  const dir = projectDir(cs.project_id);
-  let journal;
-  const prepared = [];
-  let keepJournal = false;
-  try {
-    if (writes.length) {
-      fs.mkdirSync(path.join(dir, '.build'), { recursive: true });
-      if (fs.lstatSync(path.join(dir, '.build')).isSymbolicLink()) throw new HttpError(403, '项目事务目录不能是符号链接');
-      journal = fs.mkdtempSync(path.join(dir, '.build', '.changeset-'));
-      for (const [index, write] of writes.entries()) {
-        const abs = safeJoin(dir, write.row.file_path);
-        const exists = fs.existsSync(abs);
-        if (write.exclusive && exists) throw conflictError([write.row.file_path]);
-        const item = { ...write, abs, backup: path.join(journal, index + '.before'), next: path.join(journal, index + '.after'), existed: exists, backed: false, installed: false };
-        if (write.content !== null) {
-          const bytes = Buffer.from(write.content ?? '', write.row.content_encoding || 'utf8');
-          fs.writeFileSync(item.next, bytes, exists ? { mode: fs.statSync(abs).mode } : {});
-        }
-        prepared.push(item);
-      }
-    }
-    db.transaction(() => {
-      for (const item of prepared) {
-        fs.mkdirSync(path.dirname(item.abs), { recursive: true });
-        if (item.exclusive) {
-          // An external editor may have recreated the file since the dialog.
-          // Exclusive copy also works on Windows volumes without hard links.
-          try { fs.copyFileSync(item.next, item.abs, fs.constants.COPYFILE_EXCL); }
-          catch (error) {
-            if (error.code === 'EEXIST') throw conflictError([item.row.file_path]);
-            throw error;
-          }
-          item.installed = true;
-          continue;
-        }
-        if (item.existed) { fs.renameSync(item.abs, item.backup); item.backed = true; }
-        // An external editor can save while a diff or a batch is being
-        // prepared. Check the actual bytes moved into the rollback journal.
-        if (item.expectedCurrent !== undefined &&
-            (!item.backed || !fs.lstatSync(item.backup).isFile() ||
-              !fs.readFileSync(item.backup).equals(Buffer.from(item.expectedCurrent)))) {
-          throw conflictError([item.row.file_path]);
-        }
-        if (item.content !== null) { fs.renameSync(item.next, item.abs); item.installed = true; }
-      }
-      commit();
-      if (writes.length) touchProject(cs.project_id);
-    })();
-  } catch (error) {
-    const failures = [];
-    for (const item of [...prepared].reverse()) {
-      try {
-        if (item.installed) fs.rmSync(item.abs, { force: true });
-        if (item.backed) fs.renameSync(item.backup, item.abs);
-      } catch (rollbackError) { failures.push(rollbackError); }
-    }
-    if (failures.length) {
-      keepJournal = true;
-      throw new AggregateError([error, ...failures], '文件回滚失败，请保留并恢复事务目录：' + journal);
-    }
-    throw error;
-  } finally {
-    if (journal && !keepJournal) {
-      try { fs.rmSync(journal, { recursive: true, force: true }); }
-      catch (error) { console.warn('[changeset] 无法清理事务临时目录 ' + journal + ': ' + error.message); }
-    }
-  }
-  // Disk and DB now agree. Never broadcast partial writes.
-  for (const { row, content } of writes) {
-    try {
-      if (content === null) reloadProjectPathRooms(cs.project_id, row.file_path);
-      else if (isBinary(row) || isReviewAssetPath(row.file_path)) reloadProjectRooms(cs.project_id, [row.file_path]);
-      else replaceProjectRoomContent(cs.project_id, row.file_path, content);
-    } catch {
-      reloadProjectRooms(cs.project_id, [row.file_path]);
-    }
-  }
+function proposalWrite({ row, current, content }) {
+  return current === content ? null : { row, content, expectedCurrent: current };
 }
 
 /** Only byte-level net changes are reviewable. File absence differs from an
@@ -291,7 +211,7 @@ export function applyChangeset(changesetId, { allOrNothing = false, filePath = u
   // The /apply endpoint, default delivery and restart recovery all share this
   // gate. File operations must be reviewed against immutable snapshots.
   if (rows.some(rowReviewKind)) {
-    if (manual || filePath) throw new HttpError(409, '请在文件审核中逐个确认新增、替换或删除');
+    if (manual || filePath) throw new HttpError(409, '请在文件审核或「合并更改」中确认新增、替换或删除');
     rows = rows.filter(row => !rowReviewKind(row));
     if (!rows.length) return { applied: 0, skipped: [] };
   }
@@ -302,7 +222,7 @@ export function applyChangeset(changesetId, { allOrNothing = false, filePath = u
   // entire draft was delivered when any edited file conflicts with the user.
   if (allOrNothing && skipped.length) return { applied: 0, skipped };
   for (const { row, current } of ready) if (!isBinary(row)) prepareReviewForAi(cs.project_id, row.file_path, current);
-  commitFileBatch(db, cs, ready.filter(plan => plan.current !== plan.content), () => {
+  commitFileBatch(db, cs, ready.map(proposalWrite).filter(Boolean), () => {
     for (const plan of ready) {
       markProposalApplied(db, plan);
       if (plan.current === plan.content) {
@@ -376,10 +296,11 @@ export function updateReviewBase(projectId, filePath, { content, revision, curre
   return withReviewProof(projectId, filePath, synchronizeReviewState(projectId, filePath, snapshot.current));
 }
 
-// Edited reviews can grow a shared project. Charge only the net growth of
-// the proposed writes, against the account that owns the project's files.
+// Charge the owner once for the net byte growth of this transaction. Binary
+// snapshots are base64, while expectedCurrent is already raw bytes or UTF-8.
 function checkReviewGrowth(db, projectId, writes) {
-  const growth = writes.reduce((sum, write) => sum + Buffer.byteLength(write.content) - Buffer.byteLength(write.expectedCurrent), 0);
+  const growth = writes.reduce((sum, { row, content, expectedCurrent }) =>
+    sum + Buffer.byteLength(content ?? '', row.content_encoding) - Buffer.byteLength(expectedCurrent ?? ''), 0);
   if (growth <= 0) return;
   const owner = db.prepare('SELECT u.* FROM users u JOIN projects p ON p.owner_id = u.id WHERE p.id = ?').get(projectId);
   assertStorageQuota(owner, growth);
@@ -395,7 +316,7 @@ export function resolveReviewHunk(projectId, filePath, request) {
   const db = getDb();
   const writes = next.current === snapshot.current ? [] : [{
     row: { file_path: filePath, content_encoding: 'utf8' }, content: next.current,
-    expectedCurrent: edited ? snapshot.current : undefined,
+    expectedCurrent: snapshot.current,
   }];
   if (edited) checkReviewGrowth(db, projectId, writes);
   let result;
@@ -408,71 +329,139 @@ export function resolveReviewHunk(projectId, filePath, request) {
   return { ...withReviewProof(projectId, filePath, result), resolved: true, changesets: listChangesets(projectId, 'pending') };
 }
 
-/** Resolve the current, provenance-aware text delta once per file. Every
- * snapshot is checked before any file or review decision is committed. */
+function planTextReview(db, projectId, dir, input, action, reconcile, hasEdits) {
+  const filePath = input.filePath;
+  const binary = db.prepare(`SELECT 1 FROM changeset_files cf JOIN changesets c ON c.id = cf.changeset_id
+    WHERE c.project_id = ? AND cf.file_path = ? AND cf.status = 'pending' AND cf.content_encoding != 'utf8' LIMIT 1`).get(projectId, filePath);
+  if (binary || isReviewAssetPath(filePath)) throw new HttpError(400, '二进制文件需使用变更集审阅：' + filePath);
+  const snapshot = synchronizeReviewState(projectId, filePath, currentContent(dir, filePath));
+  // Already-settled requests are harmless only if the caller still has the
+  // exact current bytes. A stale body must never be used to restore content.
+  const stale = snapshot.pending ? !matchesReviewSnapshot(snapshot, input.revision, input.current) : input.current !== snapshot.current;
+  if (stale && (reconcile !== true || hasEdits)) throw new HttpError(409, '审阅内容已变化，请刷新后重试');
+  if (input.edits?.length) {
+    const nextCurrent = applyReviewEdits(withReviewProof(projectId, filePath, snapshot), input);
+    return { filePath, snapshot, stale, nextCurrent };
+  }
+  const rows = pendingTextReviews(projectId, filePath);
+  const removeCreation = action === 'revert' && snapshot.pending && snapshot.base === '' && rows[0]?.before_content === null;
+  return { filePath, snapshot, stale, nextCurrent: !snapshot.pending ? (snapshot.deleted ? null : snapshot.current)
+    : action === 'revert' ? (removeCreation ? null : snapshot.base) : snapshot.current };
+}
+
+// Proposals and file reviews identify one exact row, in contrast to the
+// rolling text baseline which can cover several applied rounds at once.
+function planPendingReview(db, projectId, dir, input, action, fileReview) {
+  const { id, filePath, expectedRevision } = input;
+  if (!Number.isSafeInteger(id) || id <= 0) throw new HttpError(400, '无效的变更集编号');
+  const cs = loadChangeset(db, id);
+  if (cs.project_id !== projectId) throw new HttpError(404, '变更集不存在');
+  // Only old single-file clients may omit the original revision of zero.
+  assertProposalRevision(cs, expectedRevision ?? null);
+  const rows = pendingRows(db, id, filePath);
+  if (cs.status !== 'pending' || rows.length !== 1) throw new HttpError(409, '待审提案已变化，请刷新后重试');
+  const row = rows[0];
+  const kind = rowReviewKind(row);
+  if (fileReview) {
+    if (!kind || input.kind !== kind || input.applied !== !!row.applied)
+      throw new HttpError(409, '文件审核类型或应用状态已变化，请重新核对文件');
+    return planFileReview(db, cs, row, action, input);
+  }
+  if (kind || row.applied) throw new HttpError(409, '请选择尚未应用的普通文本提案');
+  if (action === 'revert') return { cs, row };
+  if (oldestAppliedPending(db, projectId, filePath))
+    throw new HttpError(409, '当前文件还有已应用的修改，请先处理原审阅：' + filePath);
+  const proposal = planProposal(dir, row);
+  if (proposal.overlap) throw conflictError([filePath]);
+  return { cs, row, proposal, write: proposalWrite(proposal) };
+}
+
+// A file kept without a write has no journal backup to verify. An external
+// editor may have changed it while the other files were being installed.
+function verifyKeptReviews(db, dir, plans, decisions) {
+  function verifyText(filePath, expected) {
+    if (currentContent(dir, filePath) !== expected) throw conflictError([filePath]);
+  }
+  for (const { filePath, snapshot, nextCurrent } of plans) {
+    if (snapshot.pending && nextCurrent === snapshot.current) verifyText(filePath, snapshot.current);
+  }
+  for (const { cs, row, proposal, write } of decisions) {
+    if (write) continue;
+    if (proposal) verifyText(row.file_path, proposal.current);
+    else checkedAsset(db, cs, row);
+  }
+}
+
+/** Resolve the complete selection in one journal and one DB transaction.
+ * A stale rolling baseline can synchronize the view, never a subset of decisions. */
 export function resolveReviewFiles(projectId, request = {}) {
-  const { action, files, reconcile } = request;
+  const { action, files, fileReviews = [], proposals = [], reconcile } = request;
   if (!['accept', 'revert'].includes(action)) throw new HttpError(400, '不支持的审阅操作');
-  if (!Array.isArray(files) || files.length > 500) throw new HttpError(400, '非法审阅文件列表');
+  if (![files, fileReviews, proposals].every(Array.isArray) || files.length + fileReviews.length + proposals.length > 500)
+    throw new HttpError(400, '非法审阅文件列表');
   if (request.edits !== undefined || request.editedText !== undefined) throw new HttpError(400, '请按文件提交修改块');
   const db = getDb();
   const dir = projectDir(projectId);
   const seen = new Set();
-  const inputs = files.map((file) => {
+  function normalize(file, text) {
     if (typeof file?.filePath !== 'string' || !file.filePath) throw new HttpError(400, '缺少 filePath 参数');
-    if (file.editedText !== undefined || (file.edits !== undefined && (action !== 'accept' || !Array.isArray(file.edits)))) {
+    if (file.editedText !== undefined || (file.edits !== undefined && (!text || action !== 'accept' || !Array.isArray(file.edits))))
       throw new HttpError(400, '只能在保留文件时提交修改块列表');
-    }
     const filePath = path.relative(dir, safeJoin(dir, file.filePath)).split(path.sep).join('/');
-    if (seen.has(filePath)) throw new HttpError(400, '审阅文件列表包含重复路径');
-    seen.add(filePath);
+    if (!filePath || (!text && filePath !== file.filePath)) throw new HttpError(400, '请使用项目内的原始文件路径');
+    const key = process.platform === 'win32' ? filePath.toLowerCase() : filePath;
+    if (seen.has(key)) throw new HttpError(400, '审阅文件列表包含重复路径，请单独处理：' + filePath);
+    seen.add(key);
     return { ...file, filePath };
-  });
-  const hasEdits = inputs.some((input) => input.edits?.length);
-  flushProjectRooms(projectId, { strict: true });
-  const plans = inputs.map((input) => {
-    const filePath = input.filePath;
-    const binary = db.prepare(`SELECT 1 FROM changeset_files cf JOIN changesets c ON c.id = cf.changeset_id
-      WHERE c.project_id = ? AND cf.file_path = ? AND cf.status = 'pending' AND cf.content_encoding != 'utf8' LIMIT 1`).get(projectId, filePath);
-    if (binary || isReviewAssetPath(filePath)) throw new HttpError(400, '二进制文件需使用变更集审阅：' + filePath);
-    const snapshot = synchronizeReviewState(projectId, filePath, currentContent(dir, filePath));
-    // Already-settled requests are harmless only if the caller still has the
-    // exact current bytes. A stale body must never be used to restore content.
-    const stale = snapshot.pending ? !matchesReviewSnapshot(snapshot, input.revision, input.current) : input.current !== snapshot.current;
-    if (stale && (reconcile !== true || hasEdits)) throw new HttpError(409, '审阅内容已变化，请刷新后重试');
-    if (input.edits?.length) {
-      const nextCurrent = applyReviewEdits(withReviewProof(projectId, filePath, snapshot), input);
-      return { filePath, snapshot, stale, nextCurrent };
-    }
-    const rows = pendingTextReviews(projectId, filePath);
-    const removeCreation = action === 'revert' && snapshot.pending && snapshot.base === '' && rows[0]?.before_content === null;
-    return { filePath, snapshot, stale, nextCurrent: !snapshot.pending ? (snapshot.deleted ? null : snapshot.current)
-      : action === 'revert' ? (removeCreation ? null : snapshot.base) : snapshot.current };
-  });
-  if (plans.some((plan) => plan.stale)) {
-    const results = plans.map(({ filePath, snapshot, stale }) => ({
-      filePath, ...withReviewProof(projectId, filePath, snapshot), stale, resolved: false,
-    }));
-    return { ok: true, synchronized: true, results, changesets: listChangesets(projectId, 'pending') };
   }
-  const writes = plans.filter((plan) => plan.snapshot.pending && plan.nextCurrent !== plan.snapshot.current)
-    .map((plan) => ({
-      row: { file_path: plan.filePath, content_encoding: 'utf8' }, content: plan.nextCurrent,
-      expectedCurrent: hasEdits ? plan.snapshot.current : undefined,
-    }));
-  if (hasEdits) checkReviewGrowth(db, projectId, writes);
-  const results = [];
-  commitFileBatch(db, { project_id: projectId }, writes, () => {
+  const inputs = files.map(file => normalize(file, true));
+  const fileInputs = fileReviews.map(file => normalize(file, false));
+  const proposalInputs = proposals.map(file => normalize(file, false));
+  const hasEdits = inputs.some(input => input.edits?.length);
+  const status = action === 'accept' ? 'accepted' : 'reverted';
+  flushProjectRooms(projectId, { strict: true });
+  const decisions = [];
+  const results = [], fileResults = [], proposalResults = [];
+  let plans, synchronized;
+  function prepareWrites() {
+    for (const file of fileInputs) decisions.push(planPendingReview(db, projectId, dir, file, action, true));
+    for (const file of proposalInputs) decisions.push(planPendingReview(db, projectId, dir, file, action, false));
+    plans = inputs.map(input => planTextReview(db, projectId, dir, input, action, reconcile, hasEdits));
+    synchronized = plans.some(plan => plan.stale);
+    if (synchronized) return [];
+    const writes = plans.filter(plan => plan.snapshot.pending && plan.nextCurrent !== plan.snapshot.current)
+      .map(plan => ({
+        row: { file_path: plan.filePath, content_encoding: 'utf8' }, content: plan.nextCurrent,
+        expectedCurrent: plan.snapshot.current,
+      }));
+    for (const { write } of decisions) if (write) writes.push(write);
+    if (hasEdits || decisions.length) checkReviewGrowth(db, projectId, writes);
+    return writes;
+  }
+  commitFileBatch(db, { project_id: projectId }, prepareWrites, (writes) => {
+    if (synchronized) {
+      for (const { filePath, snapshot, stale } of plans)
+        results.push({ filePath, ...withReviewProof(projectId, filePath, snapshot), stale, resolved: false });
+      return;
+    }
+    if (action === 'accept' && writes.length) verifyKeptReviews(db, dir, plans, decisions);
     for (const plan of plans) {
       if (plan.snapshot.pending) {
         writeReviewState(projectId, plan.filePath, action === 'accept' ? plan.nextCurrent : plan.snapshot.base, plan.nextCurrent ?? '');
-        settleAppliedReviews(projectId, plan.filePath, action === 'accept' ? 'accepted' : 'reverted');
+        settleAppliedReviews(projectId, plan.filePath, status);
       }
       results.push({ filePath: plan.filePath,
         ...synchronizeReviewState(projectId, plan.filePath, plan.nextCurrent), resolved: plan.snapshot.pending });
     }
+    settleReviewDecisions(db, decisions, status);
+    for (const { cs, row, kind } of decisions) {
+      const result = { id: cs.id, filePath: row.file_path, expectedRevision: cs.proposal_revision, status };
+      if (kind) fileResults.push({ ...result, kind });
+      else proposalResults.push(result);
+    }
   });
-  return { ok: true, results, changesets: listChangesets(projectId, 'pending') };
+  return { ok: true, ...(synchronized && { synchronized }), results, fileResults, proposalResults,
+    changesets: listChangesets(projectId, 'pending') };
 }
 
 export function deleteReviewBase(projectId, filePath) {
@@ -542,30 +531,6 @@ function checkedDeletion(db, cs, row) {
   return { bytes, hash: fileReviewHash(cs, row) };
 }
 
-function acceptDeletion(db, cs, row, expectedRevision, reviewedContentHash) {
-  const { bytes, hash } = checkedDeletion(db, cs, row);
-  if (expectedRevision !== cs.proposal_revision || reviewedContentHash !== hash)
-    throw new HttpError(409, '删除审核已过期，请重新核对文件');
-  commitFileBatch(db, cs, [{ row, content: null, expectedCurrent: bytes }], () => {
-    assertProposalRevision(loadChangeset(db, cs.id), expectedRevision);
-    const updated = db.prepare("UPDATE changeset_files SET status='accepted', applied=1 WHERE id=? AND status='pending' AND applied=0")
-      .run(row.id);
-    if (!updated.changes) throw conflictError([row.file_path]);
-    // An independent proposal to delete this same path must never be able to
-    // delete a subsequently restored or recreated file.
-    // Exact equality matters on case-sensitive volumes: the directory-oriented
-    // LIKE prefix used by manual removal would match "FIG/..." for "fig".
-    const duplicates = db.prepare(`UPDATE changeset_files SET status='reverted'
-      WHERE file_path=? AND status='pending' AND after_content IS NULL
-      AND changeset_id IN (SELECT id FROM changesets WHERE project_id=?)
-      RETURNING changeset_id`).all(row.file_path, cs.project_id);
-    for (const other of duplicates) refreshStatus(db, other.changeset_id);
-    deleteReviewBase(cs.project_id, row.file_path);
-    refreshStatus(db, cs.id);
-  });
-  return getChangeset(cs.id);
-}
-
 export function restoreDeletedFile(changesetId, filePath, expectedRevision) {
   const db = getDb();
   const cs = loadChangeset(db, changesetId);
@@ -586,7 +551,7 @@ export function restoreDeletedFile(changesetId, filePath, expectedRevision) {
   if (newer) throw new HttpError(409, '该路径有后续变更，无法直接恢复');
   const owner = db.prepare('SELECT * FROM users WHERE id=?').get(project.owner_id);
   assertStorageQuota(owner, fileReviewFields(row).beforeBytes);
-  commitFileBatch(db, cs, [{ row, content: row.before_content, exclusive: true }], () => {
+  commitFileBatch(db, cs, [{ row, content: row.before_content, expectedCurrent: null }], () => {
     const result = db.prepare("UPDATE changeset_files SET status='reverted' WHERE id=? AND status='accepted'").run(row.id);
     if (!result.changes) throw conflictError([filePath]);
     refreshStatus(db, cs.id);
@@ -608,38 +573,61 @@ function checkedAsset(db, cs, row) {
   if (!row.applied && db.prepare(`SELECT 1 FROM changeset_files f JOIN changesets c ON c.id=f.changeset_id
     WHERE c.project_id=? AND f.file_path=? AND f.applied=1 AND f.status='pending' LIMIT 1`)
     .get(cs.project_id, row.file_path)) throw new HttpError(409, '当前文件还有已应用的修改，请先处理原审阅');
-  return { project, bytes, hash: fileReviewHash(cs, row) };
+  return { bytes, hash: fileReviewHash(cs, row) };
 }
 
-function acceptAsset(db, cs, row, expectedRevision, reviewedContentHash) {
-  const { project, bytes, hash } = checkedAsset(db, cs, row);
+// Single and batch approvals share the exact same preview, target and byte
+// checks. Discarding an uninstalled proposal does not need a readable target.
+function planFileReview(db, cs, row, action, input) {
+  const kind = rowReviewKind(row);
+  if (action === 'revert' && !row.applied) return { cs, row, kind };
+  const { confirmDeletion = false, confirmFile = false, expectedRevision, reviewedContentHash } = input;
+  if (confirmDeletion !== (kind === 'delete') || confirmFile !== (kind !== 'delete'))
+    throw new HttpError(409, '请在文件审核或「合并更改」中核对并确认');
+  const { bytes, hash } = kind === 'delete' ? checkedDeletion(db, cs, row) : checkedAsset(db, cs, row);
   if (expectedRevision !== cs.proposal_revision || reviewedContentHash !== hash)
-    throw new HttpError(409, '文件审核已过期，请重新核对预览');
-  if (!row.applied) {
-    const growth = fileReviewFields(row).afterBytes - (bytes?.length ?? 0);
-    if (growth > 0) assertStorageQuota(db.prepare('SELECT * FROM users WHERE id=?').get(project.owner_id), growth);
-  }
-  const writes = row.applied ? [] : [{ row, content: row.after_content,
-    ...(bytes === null ? { exclusive: true } : { expectedCurrent: bytes }) }];
-  commitFileBatch(db, cs, writes, () => {
-    assertProposalRevision(loadChangeset(db, cs.id), expectedRevision);
-    const result = db.prepare("UPDATE changeset_files SET status='accepted',applied=1 WHERE id=? AND status='pending' AND applied=?")
-      .run(row.id, row.applied);
+    throw new HttpError(409, kind === 'delete' ? '删除审核已过期，请重新核对文件' : '文件审核已过期，请重新核对预览');
+  const write = action === 'accept' && row.applied ? null : {
+    row, content: action === 'accept' ? row.after_content : row.before_content,
+    expectedCurrent: bytes,
+  };
+  return { cs, row, kind, write };
+}
+
+function settleReviewDecisions(db, decisions, status) {
+  const changed = new Set();
+  for (const { cs, row, kind, proposal } of decisions) {
+    assertProposalRevision(loadChangeset(db, cs.id), cs.proposal_revision);
+    const result = db.prepare(`UPDATE changeset_files SET status=?, applied=?
+      WHERE id=? AND changeset_id=? AND status='pending' AND applied=?`)
+      .run(status, status === 'accepted' ? 1 : row.applied, row.id, cs.id, row.applied);
     if (!result.changes) throw conflictError([row.file_path]);
-    if (row.applied) {
-      // Older versions could install A → B → C before either review. Keeping
-      // C supersedes the earlier installed snapshots, which no longer match
-      // disk. Undoing C instead must leave B available for separate review.
+    changed.add(cs.id);
+    if (status !== 'accepted') continue;
+    if (proposal) {
+      if (proposal.current !== row.before_content || proposal.content !== row.after_content) markProposalApplied(db, proposal);
+      rebuildRemainingReview(cs.project_id, row.file_path);
+    } else if (kind === 'delete') {
+      // Retire duplicate deletions so they cannot remove a restored file.
+      // Compare exact paths even on volumes with case-sensitive names.
+      const duplicates = db.prepare(`UPDATE changeset_files SET status='reverted'
+        WHERE file_path=? AND status='pending' AND after_content IS NULL
+        AND changeset_id IN (SELECT id FROM changesets WHERE project_id=?)
+        RETURNING changeset_id`).all(row.file_path, cs.project_id);
+      for (const other of duplicates) changed.add(other.changeset_id);
+      deleteReviewBase(cs.project_id, row.file_path);
+    } else if (row.applied) {
+      // Keeping a legacy A → B → C supersedes the installed B snapshot.
+      // Undoing C must instead leave B available for separate review.
       const superseded = db.prepare(`UPDATE changeset_files SET status='reverted'
         WHERE file_path=? AND id<? AND status='pending' AND applied=1 AND after_content IS NOT NULL
           AND (content_encoding='base64' OR ?=1)
           AND changeset_id IN (SELECT id FROM changesets WHERE project_id=?)
         RETURNING changeset_id`).all(row.file_path, row.id, Number(isReviewAssetPath(row.file_path)), cs.project_id);
-      for (const older of superseded) refreshStatus(db, older.changeset_id);
+      for (const older of superseded) changed.add(older.changeset_id);
     }
-    refreshStatus(db, cs.id);
-  });
-  return getChangeset(cs.id);
+  }
+  for (const id of changed) refreshStatus(db, id);
 }
 
 /** 已应用文件只确认当前内容；重叠的文本修改须核对最新差异再应用。 */
@@ -650,11 +638,13 @@ export function acceptChangeset(changesetId, filePath, expectedRevision, reviewe
   flushProjectRooms(cs.project_id, { strict: true });
   const rows = pendingRows(db, changesetId, filePath);
   if (confirmDeletion || confirmFile || rows.some(rowReviewKind)) {
-    const kind = rows.length === 1 && rowReviewKind(rows[0]);
-    if (!filePath || !kind || confirmDeletion !== (kind === 'delete') || confirmFile !== (kind !== 'delete'))
-      throw new HttpError(409, '请在文件审核中单独确认当前文件');
-    return kind === 'delete' ? acceptDeletion(db, cs, rows[0], expectedRevision, reviewedContentHash)
-      : acceptAsset(db, cs, rows[0], expectedRevision, reviewedContentHash);
+    if (!filePath || rows.length !== 1 || !rowReviewKind(rows[0]))
+      throw new HttpError(409, '请在文件审核或「合并更改」中核对并确认');
+    const plan = planFileReview(db, cs, rows[0], 'accept', { expectedRevision, reviewedContentHash, confirmDeletion, confirmFile });
+    const writes = plan.write ? [plan.write] : [];
+    checkReviewGrowth(db, cs.project_id, writes);
+    commitFileBatch(db, cs, writes, () => settleReviewDecisions(db, [plan], 'accepted'));
+    return getChangeset(cs.id);
   }
   const dir = projectDir(cs.project_id);
   const plans = rows.filter(row => !row.applied).map(row => planProposal(dir, row));
@@ -666,7 +656,7 @@ export function acceptChangeset(changesetId, filePath, expectedRevision, reviewe
   if (conflicts.length) throw conflictError(conflicts.map(plan => plan.row.file_path));
   for (const file of new Set(rows.filter((r) => !isBinary(r)).map((r) => r.file_path))) synchronizeReviewState(cs.project_id, file);
   const previous = new Map(rows.map((r) => [r.file_path, oldestAppliedPending(db, cs.project_id, r.file_path)]));
-  commitFileBatch(db, cs, plans.filter(plan => plan.current !== plan.content), () => {
+  commitFileBatch(db, cs, plans.map(proposalWrite).filter(Boolean), () => {
     assertProposalRevision(loadChangeset(db, changesetId), expectedRevision);
     for (const plan of plans) markProposalApplied(db, plan);
     for (const row of rows) db.prepare("UPDATE changeset_files SET status = 'accepted' WHERE id = ?").run(row.id);
@@ -687,7 +677,7 @@ export function revertChangeset(changesetId, filePath, expectedRevision) {
   // Rejecting an unapplied proposal never reads, removes or restores a file.
   // A legacy already-applied asset can be undone only against its exact bytes.
   if (rows.some(rowReviewKind) && (!filePath || rows.length !== 1))
-    throw new HttpError(409, '请在文件审核中逐个处理提案');
+    throw new HttpError(409, '请在文件审核或「合并更改」中核对并确认');
   const legacy = rows.find(row => rowReviewKind(row) && row.applied);
   const undo = [];
   if (legacy) {
@@ -696,11 +686,14 @@ export function revertChangeset(changesetId, filePath, expectedRevision) {
   }
   const ordinary = rows.filter(r => !rowReviewKind(r));
   const applied = ordinary.filter((r) => r.applied);
-  const conflicts = applied.filter((r) => {
-    const current = diskContent(dir, r);
-    return current !== (r.after_content ?? '') && current !== (r.before_content ?? null);
-  });
-  if (conflicts.length) throw conflictError(conflicts.map((r) => r.file_path));
+  const conflicts = [];
+  for (const row of applied) {
+    const current = diskContent(dir, row);
+    if (current === row.before_content) continue;
+    if (current !== row.after_content) conflicts.push(row.file_path);
+    else undo.push({ row, content: row.before_content, expectedCurrent: current });
+  }
+  if (conflicts.length) throw conflictError(conflicts);
   for (const file of new Set(ordinary.filter((r) => !isBinary(r)).map((r) => r.file_path))) {
     const snapshot = synchronizeReviewState(cs.project_id, file);
     const earliest = pendingTextReviews(cs.project_id, file)[0];
@@ -709,7 +702,7 @@ export function revertChangeset(changesetId, filePath, expectedRevision) {
     }
   }
   const previous = new Map(ordinary.map((r) => [r.file_path, oldestAppliedPending(db, cs.project_id, r.file_path)]));
-  commitFileBatch(db, cs, undo.concat(applied.map((row) => ({ row, content: row.before_content ?? null }))), () => {
+  commitFileBatch(db, cs, undo, () => {
     assertProposalRevision(loadChangeset(db, changesetId), expectedRevision);
     for (const row of rows) db.prepare("UPDATE changeset_files SET status = 'reverted' WHERE id = ?").run(row.id);
     for (const [file, first] of previous) refreshReviewBase(db, cs.project_id, file, first);

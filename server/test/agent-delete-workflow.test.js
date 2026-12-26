@@ -21,7 +21,7 @@ const { buildToolDisplay } = await import('../src/services/agent/toolDisplay.js'
 const { createTurnHandlers, coordinatorToolAvailable, EDIT_TOOLS, COLLABORATION_WRITE_TOOLS } = await import('../src/services/agent/turnGate.js');
 const name = 'delete_file', path = 'figures/old.pdf';
 
-test('deletion always needs explicit file intent and individual review, including auto-apply mode', () => {
+test('deletion always needs explicit file intent and user approval, including auto-apply mode', () => {
   for (const confirmBeforeApply of [false, true]) {
     const prompt = buildSystemPrompt({
       project: { id: 'delete-prompt-test', main_file: 'paper.tex' }, settings: { user_id: 'delete-prompt-test' },
@@ -30,9 +30,9 @@ test('deletion always needs explicit file intent and individual review, includin
     assert.match(prompt, /用户明确要求删除整个文件.*主智能体.*delete_file/);
     assert.match(prompt, /删除段落.*edit_file/);
     assert.match(prompt, /引用和编译依赖/);
-    assert.match(prompt, /逐个审核确认.*不得声称文件已删除/);
+    assert.match(prompt, /删除正式文件必须经用户逐项或批量审核确认.*不得声称文件已删除/);
     assert.match(prompt, /工作区.*删除直接生效.*_workspace\/.*原始资料.*明确删除授权.*applied=true/);
-    assert.match(prompt, /SVG.*PDF.*二进制.*新增或替换.*逐个审核确认.*原图和新图/);
+    assert.match(prompt, /SVG.*PDF.*二进制.*新增或替换.*逐项或批量审核确认.*原图和新图/);
     assert.match(prompt, /项目主文件.*paper\.tex/);
     assert.equal(prompt.includes('ask_user'), confirmBeforeApply);
     assert.equal(coordinatorToolAvailable(name, { confirmBeforeApply }, {}), true);

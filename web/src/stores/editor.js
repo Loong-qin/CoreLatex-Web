@@ -9,6 +9,7 @@ import { useAuthStore } from './auth.js';
 import { reviewDraftText } from '../lib/editableReview.js';
 import { loadReviewDrafts, saveReviewDrafts, matchesReviewDraft, reviewEdits, remainingReviewDraft } from '../lib/reviewDrafts.js';
 import { changesetFileApplied, fileReviewKind, groupPendingChangesetFiles, pendingFileReview } from '../lib/changesetUtils.js';
+import { planReview, prepareReviewBatch, submitReviewBatch } from '../lib/reviewBatch.js';
 
 const COMPILE_SETTINGS_TIMEOUT_MS = 30 * 1000;
 const MAX_REVIEW_REBASE_SOURCE_CHARS = 1024 * 1024;
@@ -836,12 +837,12 @@ const editorOptions = {
         return { ...diff, id };
       }));
     },
-    async _requestChangesetResolution(action, id, filePath, { refreshTree = true, expectedRevision, reviewedContentHash, confirmDeletion = false, confirmFile = false }) {
+    async _requestChangesetResolution(action, id, filePath, { expectedRevision, reviewedContentHash, confirmDeletion = false, confirmFile = false, isActive }) {
       const { projectId, projectVersion } = this;
       const review = pendingFileReview(this.pendingChangesets, id, filePath);
       const restore = action === 'restore';
       const confirming = confirmDeletion || confirmFile;
-      if ((review || restore) && (!filePath || this.editingLocked)) return false;
+      if (this.editingLocked || ((review || restore) && !filePath)) return false;
       if (review && action === 'accept' && !confirming) return false;
       if (confirming && (!review || !reviewedContentHash || action !== 'accept' ||
           confirmDeletion !== (review.kind === 'delete') || confirmFile !== ['add', 'replace'].includes(review.kind))) return false;
@@ -850,7 +851,7 @@ const editorOptions = {
       if (changingFile && this.reviewDrafts.has(filePath)) return false;
       const saving = (changingFile || (action === 'accept' && filePath)) && pendingReviewEdits(projectId, filePath);
       if (saving) await saving;
-      if (!this.isCurrentProject(projectId, projectVersion)) return false;
+      if (!this.isCurrentProject(projectId, projectVersion) || this.editingLocked || (isActive && !isActive())) return false;
       if (changingFile && saving) throw new Error('文件有新的编辑，请重新核对后再处理。');
       const url = `/api/projects/${projectId}/changesets/${id}`;
       let r;
@@ -877,25 +878,27 @@ const editorOptions = {
           throw new Error('无法确认文件变更的处理结果，请重新核对文件。');
         }
       }
-      if (confirmDeletion) {
-        this.closeFile(filePath);
-        this.recentDeletions.unshift({ id, filePath, kind: 'delete', proposalRevision: expectedRevision, deleted: true });
-      } else if (restore) {
+      if (restore) {
         this.recentDeletions = this.recentDeletions.filter(d => d.id !== id || d.filePath !== filePath);
       } else if (changingFile) {
-        if (action === 'revert' && review.kind === 'add') this.closeFile(filePath);
-        else if (this.activeFile === filePath) this.previewVersion++;
+        this._recordFileDecision(action, review);
       }
       if (r.changeset) this.upsertChangeset(r.changeset);
       else await this.loadPendingChangesets();
-      if (refreshTree) {
-        try { await this.loadTree(); }
-        catch (error) {
-          if (!review && !restore) throw error;
-          if (this.isCurrentProject(projectId, projectVersion)) useUiStore().toast('操作已完成，文件列表刷新失败。', 'warn');
-        }
+      try { await this.loadTree(); }
+      catch (error) {
+        if (!review && !restore) throw error;
+        if (this.isCurrentProject(projectId, projectVersion)) useUiStore().toast('操作已完成，文件列表刷新失败。', 'warn');
       }
       return true;
+    },
+    _recordFileDecision(action, { id, filePath, kind, applied, proposalRevision }) {
+      if (action === 'revert' && !applied) return;
+      if (kind === 'delete') {
+        this.closeFile(filePath);
+        this.recentDeletions.unshift({ id, filePath, kind, proposalRevision, deleted: true });
+      } else if (action === 'revert' && kind === 'add') this.closeFile(filePath);
+      else if (this.activeFile === filePath) this.previewVersion++;
     },
     async _resolveSingleChangeset(action, id, filePath, expectedRevision, options) {
       // The dialog passes the revision of the diff it actually displayed.
@@ -958,92 +961,67 @@ const editorOptions = {
       }
       return applied;
     },
-    async resolvePendingChangesets(action, { filePath = null, appliedOnly = false } = {}) {
+    async _reviewTextDecision(path, action, current) {
+      const snapshot = await this._readDiffReview(path, current);
+      if (!current()) return null;
+      const draft = this.reviewDrafts.get(path);
+      if (draft) {
+        const hunks = snapshot?.pending && !snapshot.deleted ? snapshotHunks(snapshot.base ?? '', snapshot.current) : [];
+        this._checkReviewDraft(path, snapshot && { ...snapshot, hunks });
+        if (this.reviewDrafts.get(path)?.stale) throw new Error(`${path} 已变化，请先处理旧版审阅草稿。`);
+        if (action === 'accept') return { filePath: path, revision: snapshot.revision, current: snapshot.current,
+          reviewProof: snapshot.reviewProof, edits: reviewEdits(hunks, draft.edits) };
+      }
+      if (!snapshot?.pending) return null;
+      if (snapshot.revision == null || typeof snapshot.current !== 'string') throw new Error('审阅快照不完整，请刷新后重试');
+      return { filePath: path, revision: snapshot.revision, current: snapshot.current };
+    },
+    _syncReviewConflict(results) {
+      const dr = this.diffReview;
+      const latest = results.find(item => item.filePath === dr?.filePath);
+      if (latest && dr) {
+        dr.hunkIdx = -1;
+        this._applyReviewSnapshot(dr, latest);
+      }
+      const changed = results.find(item => item.stale && item.pending && !item.deleted);
+      if (changed && changed.filePath !== dr?.filePath) {
+        const group = groupPendingChangesetFiles(this.pendingChangesets).find(file => file.filePath === changed.filePath);
+        if (group) this._openReviewSnapshot(group.appliedIds, changed.filePath, true, true, changed);
+      }
+    },
+    async resolvePendingChangesets(action, options = {}) {
       if (!['accept', 'revert'].includes(action)) throw new Error('未知审阅操作');
-      if (this.readOnly) return false;
-      const token = this._beginReviewMutation();
-      if (!token) return false;
       const { projectId, projectVersion } = this;
       const current = () => this.isCurrentProject(projectId, projectVersion);
-      let progressed = false;
+      const ready = () => current() && !this.editingLocked && (options.isActive?.() ?? true);
+      if (!ready()) return false;
+      const plan = planReview(this.pendingChangesets, options);
+      // A targeted proposal already has its own diff and conflict handling.
+      if (options.filePath && !plan.text.length && plan.proposals.length === 1) {
+        const { id, filePath, expectedRevision } = plan.proposals[0];
+        return this._resolveSingleChangeset(action, id, filePath, expectedRevision, { isActive: options.isActive });
+      }
+      const token = this._beginReviewMutation();
+      if (!token) return false;
       try {
-        const appliedText = new Set(), legacy = [], seen = new Set();
-        for (const cs of this.pendingChangesets || []) {
-          for (const file of cs.files || []) {
-            if (fileReviewKind(file) || (file.status && file.status !== 'pending') || (filePath && file.filePath !== filePath)) continue;
-            const applied = changesetFileApplied(cs, file);
-            if (appliedOnly && !applied) continue;
-            if (applied && !file.binary) appliedText.add(file.filePath);
-            else {
-              const key = `${cs.id}:${file.filePath}`;
-              if (!seen.has(key)) {
-                seen.add(key);
-                legacy.push({ id: cs.id, filePath: file.filePath, expectedRevision: cs.proposalRevision ?? 0, proposal: !applied });
-              }
-            }
-          }
+        const request = await prepareReviewBatch(this, plan, action, ready, pendingReviewEdits);
+        if (!request || !ready()) return false;
+        const result = await submitReviewBatch(projectId, request, current);
+        if (!result || !current()) return false;
+        this._invalidateReviewReads();
+        if (Array.isArray(result.changesets)) this.pendingChangesets = result.changesets;
+        if (result.synchronized) {
+          this._syncReviewConflict(result.results || []);
+          return false;
         }
-        const snapshots = await Promise.all([...appliedText].map(async path => {
-          const snapshot = await this._readDiffReview(path, current);
-          if (!current()) return null;
-          const draft = this.reviewDrafts.get(path);
-          if (draft) {
-            const hunks = snapshot?.pending && !snapshot.deleted ? snapshotHunks(snapshot.base ?? '', snapshot.current) : [];
-            this._checkReviewDraft(path, snapshot && { ...snapshot, hunks });
-            if (this.reviewDrafts.get(path)?.stale) throw new Error(`${path} 已变化，请先处理旧版审阅草稿。`);
-            if (action === 'accept') return { filePath: path, revision: snapshot.revision, current: snapshot.current,
-              reviewProof: snapshot.reviewProof, edits: reviewEdits(hunks, draft.edits) };
-          }
-          if (!snapshot?.pending) return null;
-          if (snapshot.revision == null || typeof snapshot.current !== 'string') throw new Error('审阅快照不完整，请刷新后重试');
-          return { filePath: path, revision: snapshot.revision, current: snapshot.current };
-        }));
-        if (!current()) return false;
-        const files = snapshots.filter(Boolean);
-        if (files.length) {
-          // One batch compares every current revision before applying any file.
-          const result = await api.post(`/api/projects/${projectId}/review/resolve`, { action, files, reconcile: true });
-          if (!current()) return false;
-          progressed = (result.results || []).some(item => item.resolved);
-          for (const item of result.results || []) {
-            if (item.resolved) this._setReviewDraft(item.filePath, null);
-          }
-          this._invalidateReviewReads();
-          if (Array.isArray(result.changesets)) this.pendingChangesets = result.changesets;
-          if (result.synchronized) {
-            const dr = this.diffReview;
-            const latest = result.results?.find(item => item.filePath === dr?.filePath);
-            if (latest) {
-              dr.hunkIdx = -1;
-              this._applyReviewSnapshot(dr, latest);
-            }
-            const changed = result.results?.find(item => item.stale && item.pending && !item.deleted);
-            if (changed && changed.filePath !== dr?.filePath) {
-              const group = groupPendingChangesetFiles(this.pendingChangesets).find(file => file.filePath === changed.filePath);
-              if (group) this._openReviewSnapshot(group.appliedIds, changed.filePath, true, true, changed);
-            }
-            return false;
-          }
-          if (this.diffReview && (result.results || []).some(item => item.filePath === this.diffReview.filePath && !item.pending)) this.closeDiffReview();
+        for (const item of plan.items) this._recordFileDecision(action, item);
+        for (const item of result.results || []) {
+          if (item.resolved) this._setReviewDraft(item.filePath, null);
+          if (!item.pending && item.filePath === this.diffReview?.filePath) this.closeDiffReview();
         }
-        // Proposals and binaries retain their stricter historical whole-file checks.
-        // Reverse undo order so a newer applied binary can roll back to its predecessor.
-        for (const item of action === 'revert' ? legacy.reverse() : legacy) {
-          if (!current()) return false;
-          try {
-            if (!await this._requestChangesetResolution(action, item.id, item.filePath, { refreshTree: false, expectedRevision: item.expectedRevision })) return false;
-          } catch (error) {
-            if (error?.status === 409 && item.proposal) error.reviewProposal = { id: item.id, filePath: item.filePath };
-            throw error;
-          }
-          progressed = true;
-        }
-        if (!current()) return false;
         await this.loadTree();
+        if (result.textUnverified) throw new Error('文件变更已核实，未收到正文审阅结果，请核对正文。');
         return current();
-      } catch (error) {
-        if (progressed && error && typeof error === 'object') error.reviewPartial = true;
-        throw error;
       } finally { await this._endReviewMutation(token); }
     },
   },

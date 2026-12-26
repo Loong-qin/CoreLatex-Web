@@ -100,7 +100,7 @@ function onKey(event) {
       <div v-if="current?.src" class="tool-image-overlay" @click.self="close" @keydown="onKey">
         <section ref="dialog" class="tool-image-dialog" role="dialog" aria-modal="true" aria-label="智能体图像预览" tabindex="-1">
           <header class="tool-image-toolbar">
-            <span class="tool-image-title">{{ current.label }} <small>{{ selected + 1 }} / {{ assets.length }}</small></span>
+            <span class="tool-image-title"><span :title="current.label">{{ current.label }}</span><small>{{ selected + 1 }} / {{ assets.length }}</small></span>
             <button type="button" aria-label="上一张" :disabled="!assets.slice(0, selected).some(a => a.src)" @click="move(-1)">‹</button>
             <button type="button" aria-label="下一张" :disabled="!assets.slice(selected + 1).some(a => a.src)" @click="move(1)">›</button>
             <button type="button" aria-label="缩小" :disabled="!fit && zoom <= 0.25" @click="resize(-0.25)">−</button>
@@ -132,8 +132,9 @@ figcaption { font-size: 11px; color: var(--fg-dim); margin-top: 5px; text-align:
 .tool-image-overlay { position: fixed; inset: 0; z-index: 5000; background: #0d1426b8; display: flex; padding: 24px; align-items: center; justify-content: center; }
 .tool-image-dialog { display: flex; flex-direction: column; width: min(1120px, 96vw); height: min(950px, 94vh); overflow: hidden; background: var(--bg, #fff); color: var(--fg, #182034); border: 1px solid var(--border, #dce2ed); border-radius: 12px; box-shadow: 0 24px 90px #0005; }
 .tool-image-toolbar { display: flex; gap: 7px; align-items: center; padding: 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-.tool-image-title { flex: 1; min-width: 120px; font-size: 13px; font-weight: 600; }
-.tool-image-title small { font-weight: 400; margin-left: 8px; color: var(--fg-dim); }
+.tool-image-title { display: flex; align-items: baseline; flex: 1; min-width: 120px; font-size: 13px; font-weight: 600; }
+.tool-image-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-image-title small { flex: none; font-weight: 400; margin-left: 8px; color: var(--fg-dim); }
 .tool-image-toolbar button { background: var(--bg2, #f1f4f8); color: inherit; border: 1px solid var(--border, #dce2ed); border-radius: 5px; padding: 5px 9px; cursor: pointer; min-height: 30px; }
 .tool-image-toolbar button:disabled { opacity: .35; cursor: default; }
 .tool-image-scale { width: 40px; text-align: center; font-size: 12px; }
@@ -144,6 +145,7 @@ figcaption { font-size: 11px; color: var(--fg-dim); margin-top: 5px; text-align:
 .tool-image-footer { padding: 8px 12px; font-size: 11px; color: var(--fg-dim); text-align: center; }
 button:focus-visible { outline: 2px solid var(--accent, #4c70d8); outline-offset: 3px; }
 @media (max-width: 600px) { .tool-image-overlay { padding: 8px; } .tool-image-toolbar { gap: 4px; } .tool-image-title { flex-basis: 100%; } }
+@media (max-width: 380px) { .tool-image-toolbar button { padding-inline: 5px; } }
 
 /* Visual refinement: paper-toned viewer, sage scrim, token motion. */
 .tool-image-caption { letter-spacing: .02em; }

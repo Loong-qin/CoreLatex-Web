@@ -1,4 +1,6 @@
-import { test, before, after } from 'node:test';
+import { test, before, after, mock } from 'node:test';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,7 +26,7 @@ const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64'
 );
-let planVerificationIteration;
+let planVerificationIteration, fixtureSpawn;
 function text(res, value) {
   // Every character is a separate provider delta, including completion verbs.
   for (const part of value) res.write(sse({ content: part }));
@@ -47,6 +49,18 @@ fs.writeFileSync(path.join(dir,'main.pdf'),'%PDF test');
 fs.writeFileSync(path.join(dir,'main.log'),'Output written on main.pdf');`);
   binary('pdfinfo', "console.log('Pages: 1')");
   binary('pdftoppm', "require('node:fs').writeFileSync(process.argv.at(-1)+'-1.jpg','mock image')");
+  // Windows does not execute the shebang on the extensionless Node fixtures.
+  if (process.platform === 'win32') {
+    const spawn = childProcess.spawn;
+    const tools = new Set(['pdflatex', 'pdfinfo', 'pdftoppm']);
+    fixtureSpawn = mock.method(childProcess, 'spawn', (command, args, options) => {
+      const name = path.basename(command);
+      const script = path.join(bin, name);
+      if (tools.has(name) && (command === name || command === script)) return spawn(process.execPath, [script, ...args], options);
+      return spawn(command, args, options);
+    });
+    syncBuiltinESMExports();
+  }
   dbModule = await import('../src/db.js'); db = dbModule.getDb(); ({ runAgent } = await import('../src/services/agent/agentLoop.js'));
   ({ contextModelKey } = await import('../src/services/agent/context.js'));
   ({ planVerificationIteration } = await import('../src/services/agent/turnGate.js'));
@@ -129,6 +143,12 @@ fs.writeFileSync(path.join(dir,'main.log'),'Output written on main.pdf');`);
     });
   });
   await new Promise(resolve=>llm.listen(0,'127.0.0.1',resolve));
+});
+after(() => {
+  if (fixtureSpawn) {
+    fixtureSpawn.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 after(async()=>{ llm?.closeAllConnections(); await new Promise(resolve=>llm.close(resolve)); dbModule.resetDb(); process.env.PATH = originalPath; assert.ok(dataDir.startsWith(path.join(os.tmpdir(),'corelatex-evidence-integration-'))); fs.rmSync(dataDir,{recursive:true,force:true}); });
 function fixture() {
@@ -243,7 +263,7 @@ for (const scenario of ['source-follow-up-applied', 'source-follow-up-staged']) 
     assert.equal(requests, 8, 'the source follow-up does not add a model request for rewriting the answer');
     assert.deepEqual(f.result.changeset.files.map(file => file.filePath).sort(), ['main.tex', 'plot.pdf']);
     const staged = scenario.endsWith('-staged');
-    // The PDF always needs its own approval, even when text edits auto-apply.
+    // The PDF still needs user approval, even when text edits auto-apply.
     assert.equal(f.result.changeset.applied, false);
     const byPath = new Map(f.result.changeset.files.map(file => [file.filePath, file]));
     assert.equal(byPath.get('main.tex').applied, !staged);
@@ -262,7 +282,7 @@ for (const scenario of ['source-follow-up-applied', 'source-follow-up-staged']) 
     for (const rendered of [f.row.content, streamed]) {
       assert.match(rendered, /暂存版本已通过编译/);
       assert.match(rendered, staged ? /1 个文件的修改仍待应用/ : /1 个文件的修改已写入项目/);
-      assert.match(rendered, /1 个新增附件待审核。请在文件审核窗口逐个确认/);
+      assert.match(rendered, /1 个新增附件待审核。请逐项审核，或在「合并更改」中批量处理/);
       assert.doesNotMatch(rendered, /2 个项目文件.*已写入项目|当前版本已通过编译/);
       assert.doesNotMatch(rendered, /本轮只完成来源核查|没有新增正文或图文件修改/);
       assert.match(rendered, /原文说明横轴单位为毫米。本次补查没有再次修改正文/);

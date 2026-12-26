@@ -55,14 +55,16 @@ function fixture(files) {
   const copy = (workspacePath, targetPath) => tools.find(tool => tool.name === 'copy_to_project')
     .execute('copy-' + targetPath, { workspacePath, targetPath });
   const publish = (options = {}) => publishRunChangeset({ draft, ensureWriteAccess: () => true, ...options }).changeset;
-  const send = async (cid, action, body, status = 200, readOnly = false) => {
-    const res = await fetch('http://127.0.0.1:' + server.address().port + '/api/projects/' + key + '/changesets/' + cid + '/' + action,
+  const request = async (route, body, status = 200, readOnly = false) => {
+    const res = await fetch('http://127.0.0.1:' + server.address().port + '/api/projects/' + key + '/' + route,
       { headers: { 'content-type': 'application/json', ...(readOnly && { viewer: '1' }) },
         method: body ? 'POST' : 'GET', body: JSON.stringify(body) });
     const data = await res.json();
-    assert.equal(res.status, status, action + ' ' + JSON.stringify(data));
+    assert.equal(res.status, status, route + ' ' + JSON.stringify(data));
     return data;
   };
+  const send = (cid, action, ...args) => request('changesets/' + cid + '/' + action, ...args);
+  const batch = (...args) => request('review/resolve-batch', ...args);
   const diff = (cid, file) => send(cid, 'diff?file=' + encodeURIComponent(file));
   const approve = async (cid, filePath) => {
     const { proposalRevision, reviewedContentHash } = await diff(cid, filePath);
@@ -81,7 +83,7 @@ function fixture(files) {
     }
     return { bytes, type: res.headers.get('content-type') };
   };
-  return { id, abs, draft, ctx, propose, copy, publish, send, diff, approve, preview };
+  return { id, abs, draft, ctx, propose, copy, publish, send, batch, diff, approve, preview };
 }
 
 const fileDecision = (filePath, info) => ({ filePath, confirmFile: true,
@@ -364,6 +366,334 @@ test('real tool checkpoints text and binary removals, with independent explicit 
   await f.send(cs.id, 'restore', { filePath: 'empty.txt', expectedRevision: 0 });
   assert.equal(fs.readFileSync(f.abs('empty.txt')).length, 0);
   assert.equal(changes.getChangeset(cs.id).status, 'reverted');
+});
+
+async function batchFiles(f, cs, action) {
+  return Promise.all(cs.files.filter(row => row.fileReview).map(async ({ filePath, fileReview: kind, applied }) => {
+    const entry = { id: cs.id, filePath, kind, applied, expectedRevision: cs.proposalRevision };
+    if (action === 'revert' && !applied) return entry;
+    const info = await f.diff(cs.id, filePath);
+    assert.ok(info.reviewedContentHash);
+    return { ...entry, reviewedContentHash: info.reviewedContentHash,
+      ...(kind === 'delete' ? { confirmDeletion: true } : { confirmFile: true }) };
+  }));
+}
+
+function assertBatchResults(result, body, status) {
+  assert.deepEqual(result.fileResults, body.fileReviews.map(({ id, filePath, kind, expectedRevision }) =>
+    ({ id, filePath, kind, expectedRevision, status })));
+  assert.deepEqual(result.proposalResults, (body.proposals || []).map(entry => ({ ...entry, status })));
+  assert.deepEqual(result.changesets, []);
+}
+
+test('batch approval deletes text, binary and empty files together and each deletion remains independently restorable', async () => {
+  const originals = { '图/Fig 5.png': Buffer.from([0, 255, 12]), 'old.tex': '手稿\r\n', 'empty.txt': '' };
+  const f = fixture(originals);
+  for (const file of Object.keys(originals)) await f.propose(file);
+  const cs = f.publish();
+  const duplicate = changes.createChangeset({ projectId: f.id, files: [{ path: 'old.tex', before: originals['old.tex'], after: null }] });
+  const body = { action: 'accept', files: [], fileReviews: await batchFiles(f, cs, 'accept') };
+  await f.batch(body, 403, true);
+  const result = await f.batch(body);
+  assertBatchResults(result, body, 'accepted');
+  assert.deepEqual(result.results, []);
+  assert.equal(changes.getChangeset(duplicate.id).status, 'reverted');
+  assert.ok(changes.getChangeset(cs.id).files.every(row => row.applied && row.status === 'accepted'));
+  for (const file of Object.keys(originals)) assert.equal(fs.existsSync(f.abs(file)), false);
+  await f.batch(body, 409);
+  for (const { filePath, expectedRevision } of body.fileReviews) {
+    await f.send(cs.id, 'restore', { filePath, expectedRevision });
+    assert.deepEqual(fs.readFileSync(f.abs(filePath)), Buffer.from(originals[filePath]));
+  }
+  assert.equal(changes.getChangeset(cs.id).status, 'reverted');
+});
+
+const oldPlot = Buffer.from([0, 255, 1]), newPlot = Buffer.from([0, 255, 2, 3]);
+async function mixedBatch(action) {
+  const f = fixture({ 'main.tex': 'draft\n', 'notes.txt': 'notes', 'old.bib': 'entry',
+    'plot.png': oldPlot, '_workspace/new.png': newPlot });
+  await f.propose('old.bib');
+  await f.copy('new.png', 'plot.png');
+  await f.copy('new.png', 'figures/new.png');
+  f.ctx.changesetBuffer.push({ path: 'main.tex', before: 'draft\n', after: 'revised\n' });
+  f.draft.checkpoint();
+  const cs = f.publish();
+  const proposal = changes.createChangeset({ projectId: f.id, files: [{ path: 'notes.txt', before: 'notes', after: 'new notes' }] });
+  const files = [{ filePath: 'main.tex', ...changes.getReviewSnapshot(f.id, 'main.tex') }];
+  const fileReviews = await batchFiles(f, cs, action);
+  const proposals = [{ id: proposal.id, filePath: 'notes.txt', expectedRevision: 0 }];
+  return { f, body: { action, files, reconcile: true, fileReviews, proposals } };
+}
+
+test('batch approval includes an edited manuscript, a pending text proposal, deletion, replacement and addition', async () => {
+  const { f, body } = await mixedBatch('accept');
+  body.files[0].edits = [{ baseFrom: 1, baseTo: 1, docFrom: 1, docTo: 1, editedText: 'final\n' }];
+  const result = await f.batch(body);
+  assertBatchResults(result, body, 'accepted');
+  assert.equal(result.results[0].resolved, true);
+  assert.equal(result.results[0].current, 'final\n');
+  assert.equal(fs.readFileSync(f.abs('main.tex'), 'utf8'), 'final\n');
+  assert.equal(fs.readFileSync(f.abs('notes.txt'), 'utf8'), 'new notes');
+  assert.equal(fs.existsSync(f.abs('old.bib')), false);
+  for (const file of ['plot.png', 'figures/new.png']) assert.deepEqual(fs.readFileSync(f.abs(file)), newPlot);
+  assert.equal(changes.getReviewBase(f.id, 'main.tex'), null);
+});
+
+test('batch approval blocks a deletion on overlapping text edits and preserves independent edits when merging', async () => {
+  const before = 'title\ncontext\noriginal\n', after = 'title\ncontext\nproposal\n';
+  const f = fixture({ 'old.tex': 'source', 'main.tex': before });
+  await f.propose('old.tex');
+  f.ctx.changesetBuffer.push({ path: 'main.tex', before, after });
+  f.draft.checkpoint();
+  const cs = f.publish({ confirmBeforeApply: true });
+  const body = { action: 'accept', files: [], fileReviews: await batchFiles(f, cs, 'accept'),
+    proposals: [{ id: cs.id, filePath: 'main.tex', expectedRevision: cs.proposalRevision }] };
+  const conflict = 'title\ncontext\nauthor\n';
+  fs.writeFileSync(f.abs('main.tex'), conflict);
+  await f.batch(body, 409);
+  assert.deepEqual(changes.getChangeset(cs.id), cs);
+  assert.equal(fs.readFileSync(f.abs('old.tex'), 'utf8'), 'source');
+  assert.equal(fs.readFileSync(f.abs('main.tex'), 'utf8'), conflict);
+  const independent = 'author title\ncontext\noriginal\n';
+  fs.writeFileSync(f.abs('main.tex'), independent);
+  assertBatchResults(await f.batch(body), body, 'accepted');
+  assert.equal(fs.existsSync(f.abs('old.tex')), false);
+  assert.equal(fs.readFileSync(f.abs('main.tex'), 'utf8'), 'author title\ncontext\nproposal\n');
+  assert.equal((await f.diff(cs.id, 'main.tex')).before, independent);
+});
+
+test('batch approval charges the owner for net byte growth across deletions and binary additions', async () => {
+  const f = fixture({ 'old.txt': '1234', '_workspace/new.png': newPlot });
+  await f.propose('old.txt');
+  await f.copy('new.png', 'new.png');
+  await f.copy('new.png', 'extra.png');
+  const cs = f.publish();
+  const fileReviews = await batchFiles(f, cs, 'accept');
+  const limited = account('batch-limited');
+  db.prepare('UPDATE users SET storage_quota_bytes=0 WHERE id=?').run(limited.id);
+  db.prepare('UPDATE projects SET owner_id=? WHERE id=?').run(limited.id, f.id);
+  db.prepare("INSERT INTO project_members(project_id,user_id,role) VALUES(?,?,'editor')").run(f.id, owner.id);
+  const body = { action: 'accept', files: [], fileReviews };
+  assert.match((await f.batch(body, 403)).error, /存储空间/);
+  assert.deepEqual(changes.getChangeset(cs.id), cs);
+  assert.equal(fs.readFileSync(f.abs('old.txt'), 'utf8'), '1234');
+  for (const file of ['new.png', 'extra.png']) assert.equal(fs.existsSync(f.abs(file)), false);
+  // Replacing four bytes with four bytes must fit even though the base64 string is longer.
+  const result = await f.batch({ ...body, fileReviews: fileReviews.slice(0, 2) });
+  assert.equal(fs.existsSync(f.abs('old.txt')), false);
+  assert.deepEqual(fs.readFileSync(f.abs('new.png')), newPlot);
+  assert.equal(fs.existsSync(f.abs('extra.png')), false);
+  assert.deepEqual(result.changesets[0].files.filter(row => row.status === 'pending').map(row => row.filePath), ['extra.png']);
+});
+
+test('batch revert undoes applied text and discards unapplied proposals without touching the author’s current files', async () => {
+  const { f, body } = await mixedBatch('revert');
+  const manual = { 'notes.txt': 'manual notes', 'old.bib': 'manual entry', 'plot.png': 'manual plot', 'figures/new.png': 'manual figure' };
+  for (const [file, content] of Object.entries(manual)) {
+    fs.mkdirSync(path.dirname(f.abs(file)), { recursive: true });
+    fs.writeFileSync(f.abs(file), content);
+  }
+  const result = await f.batch(body);
+  assertBatchResults(result, body, 'reverted');
+  assert.equal(fs.readFileSync(f.abs('main.tex'), 'utf8'), 'draft\n');
+  for (const [file, content] of Object.entries(manual)) assert.equal(fs.readFileSync(f.abs(file), 'utf8'), content);
+  for (const { id } of [body.fileReviews[0], ...body.proposals]) assert.equal(changes.getChangeset(id).status, 'reverted');
+});
+
+test('batch file decisions require the original project, revision, kind, applied state, hash and corresponding confirmation', async () => {
+  const f = fixture({ 'a.tex': 'same', 'b.tex': 'same' });
+  for (const file of ['a.tex', 'b.tex']) await f.propose(file);
+  const cs = f.publish();
+  const [first, second] = await batchFiles(f, cs, 'accept');
+  const body = { action: 'accept', files: [], fileReviews: [first, second] };
+  const other = fixture({ 'b.tex': 'same' });
+  await other.propose('b.tex');
+  const [foreign] = await batchFiles(other, other.publish(), 'accept');
+  await f.batch({ ...body, fileReviews: [first, foreign] }, 404);
+  await f.batch({ ...body, fileReviews: [first, first] }, 400);
+  for (const patch of [{ kind: 'replace' }, { applied: true }, { expectedRevision: undefined }, { expectedRevision: 1 },
+    { confirmDeletion: undefined }, { confirmFile: true }, { reviewedContentHash: undefined }, { reviewedContentHash: first.reviewedContentHash }]) {
+    await f.batch({ ...body, fileReviews: [first, { ...second, ...patch }] }, 409);
+  }
+  db.prepare("UPDATE projects SET main_file='b.tex' WHERE id=?").run(f.id);
+  await f.batch(body, 403);
+  db.prepare("UPDATE projects SET main_file='main.tex' WHERE id=?").run(f.id);
+  fs.writeFileSync(f.abs('b.tex'), 'changed');
+  await f.batch(body, 409);
+  assert.equal(changes.getChangeset(foreign.id).status, 'pending');
+  assert.ok(changes.getChangeset(cs.id).files.every(row => row.status === 'pending' && !row.applied));
+  const revert = { action: 'revert', files: [], fileReviews: await batchFiles(f, cs, 'revert') };
+  assertBatchResults(await f.batch(revert), revert, 'reverted');
+  assert.equal(fs.readFileSync(f.abs('a.tex'), 'utf8'), 'same');
+  assert.equal(fs.readFileSync(f.abs('b.tex'), 'utf8'), 'changed');
+  assert.equal(fs.readFileSync(other.abs('b.tex'), 'utf8'), 'same');
+});
+
+test('batch deletion rolls back earlier moves and preserves a save made while staging the next deletion', async t => {
+  const f = fixture({ 'first.tex': 'first', 'second.tex': 'second' });
+  for (const file of ['first.tex', 'second.tex']) await f.propose(file);
+  const cs = f.publish();
+  const fileReviews = await batchFiles(f, cs, 'accept');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === f.abs('second.tex')) fs.writeFileSync(from, 'concurrent save');
+    return rename(from, to);
+  });
+  await f.batch({ action: 'accept', files: [], fileReviews }, 409);
+  assert.equal(fs.readFileSync(f.abs('first.tex'), 'utf8'), 'first');
+  assert.equal(fs.readFileSync(f.abs('second.tex'), 'utf8'), 'concurrent save');
+  assert.deepEqual(changes.getChangeset(cs.id), cs);
+});
+
+function recoveryJournal(f, result) {
+  assert.match(result.error, /文件回滚失败/);
+  const journal = fs.readdirSync(f.abs('.build')).find(name => name.startsWith('.changeset-'));
+  assert.ok(journal && result.error.includes(journal));
+  return f.abs('.build/' + journal);
+}
+
+test('rollback keeps a recreated deletion target and its original in the journal', async t => {
+  const f = fixture({ 'first.tex': 'first', 'second.tex': 'second' });
+  for (const name of ['first.tex', 'second.tex']) await f.propose(name);
+  const cs = f.publish();
+  const fileReviews = await batchFiles(f, cs, 'accept');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === f.abs('second.tex')) {
+      fs.writeFileSync(f.abs('first.tex'), 'author recreated', { flag: 'wx' });
+      fs.writeFileSync(from, 'concurrent save');
+    }
+    return rename(from, to);
+  });
+  const result = await f.batch({ action: 'accept', files: [], fileReviews }, 500);
+  assert.equal(fs.readFileSync(f.abs('first.tex'), 'utf8'), 'author recreated');
+  assert.equal(fs.readFileSync(f.abs('second.tex'), 'utf8'), 'concurrent save');
+  assert.equal(fs.readFileSync(path.join(recoveryJournal(f, result), '0.before'), 'utf8'), 'first');
+  assert.deepEqual(changes.getChangeset(cs.id), cs);
+});
+
+for (const fallback of [false, true]) {
+  test('replacement preserves a save between backup and ' + (fallback ? 'exclusive copy' : 'link'), async t => {
+    const f = fixture({ 'plot.png': oldPlot, '_workspace/new.png': newPlot });
+    await f.copy('new.png', 'plot.png');
+    const cs = f.publish();
+    const fileReviews = await batchFiles(f, cs, 'accept');
+    const link = fs.linkSync;
+    t.mock.method(fs, 'linkSync', (from, to) => {
+      if (to === f.abs('plot.png') && from.endsWith('.after')) fs.writeFileSync(to, 'author save', { flag: 'wx' });
+      if (fallback) throw Object.assign(new Error('no links'), { code: 'ENOTSUP' });
+      return link(from, to);
+    });
+    const result = await f.batch({ action: 'accept', files: [], fileReviews }, 500);
+    assert.equal(fs.readFileSync(f.abs('plot.png'), 'utf8'), 'author save');
+    assert.deepEqual(fs.readFileSync(path.join(recoveryJournal(f, result), '0.before')), oldPlot);
+    assert.deepEqual(changes.getChangeset(cs.id), cs);
+  });
+}
+
+for (const scenario of ['addition', 'replacement', 'save during rollback']) {
+  test('rollback preserves an author edit after installation: ' + scenario, async t => {
+    const adding = scenario === 'addition';
+    const f = fixture({ '_workspace/new.png': newPlot, 'stop.tex': 'stop', ...(!adding && { 'plot.png': oldPlot }) });
+    await f.copy('new.png', 'plot.png');
+    await f.propose('stop.tex');
+    const cs = f.publish();
+    const fileReviews = await batchFiles(f, cs, 'accept');
+    const rename = fs.renameSync;
+    const plot = f.abs('plot.png');
+    const edited = Buffer.from([0, 255, 3, 4]);
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (from === f.abs('stop.tex')) {
+        assert.deepEqual(fs.readFileSync(plot), newPlot);
+        if (scenario !== 'save during rollback') fs.writeFileSync(plot, edited);
+        fs.writeFileSync(from, 'concurrent save');
+      } else if (from === plot && to.endsWith('.rollback') && scenario === 'save during rollback') {
+        fs.writeFileSync(plot, edited);
+      }
+      return rename(from, to);
+    });
+    const result = await f.batch({ action: 'accept', files: [], fileReviews }, 500);
+    assert.deepEqual(fs.readFileSync(plot), edited);
+    assert.equal(fs.readFileSync(f.abs('stop.tex'), 'utf8'), 'concurrent save');
+    const journal = recoveryJournal(f, result);
+    if (!adding) assert.deepEqual(fs.readFileSync(path.join(journal, '0.before')), oldPlot);
+    assert.deepEqual(changes.getChangeset(cs.id), cs);
+  });
+}
+
+test('batch revert of a legacy installed asset requires a verified preview and leaves a pending deletion on disk', async () => {
+  const f = fixture({ 'plot.png': newPlot, 'old.tex': 'source' });
+  const { id } = changes.createChangeset({ projectId: f.id, files: [
+    { path: 'old.tex', before: 'source', after: null },
+    { path: 'plot.png', before: oldPlot.toString('base64'), after: newPlot.toString('base64'), encoding: 'base64' },
+  ] });
+  db.prepare("UPDATE changeset_files SET applied=1 WHERE changeset_id=? AND file_path='plot.png'").run(id);
+  const [deletion, installed] = await batchFiles(f, changes.getChangeset(id), 'revert');
+  const body = { action: 'revert', files: [], fileReviews: [deletion, installed] };
+  for (const patch of [{ confirmFile: undefined }, { reviewedContentHash: undefined }, { applied: false }]) {
+    await f.batch({ ...body, fileReviews: [deletion, { ...installed, ...patch }] }, 409);
+  }
+  assert.deepEqual(fs.readFileSync(f.abs('plot.png')), newPlot);
+  assertBatchResults(await f.batch(body), body, 'reverted');
+  assert.deepEqual(fs.readFileSync(f.abs('plot.png')), oldPlot);
+  assert.equal(fs.readFileSync(f.abs('old.tex'), 'utf8'), 'source');
+});
+
+function assertMixedPending(f, body, current = 'revised\n') {
+  for (const { id } of [body.fileReviews[0], ...body.proposals]) {
+    assert.ok(changes.getChangeset(id).files.every(row => row.status === 'pending' && row.applied === (row.filePath === 'main.tex')));
+  }
+  assert.equal(fs.readFileSync(f.abs('main.tex'), 'utf8'), current);
+  assert.equal(fs.readFileSync(f.abs('notes.txt'), 'utf8'), 'notes');
+  assert.equal(fs.readFileSync(f.abs('old.bib'), 'utf8'), 'entry');
+  assert.deepEqual(fs.readFileSync(f.abs('plot.png')), oldPlot);
+  assert.equal(fs.existsSync(f.abs('figures/new.png')), false);
+}
+
+test('batch reconciliation of a stale manuscript synchronizes only, with no file or proposal decisions', async () => {
+  const { f, body } = await mixedBatch('accept');
+  const current = 'author\n' + body.files[0].current;
+  fs.writeFileSync(f.abs('main.tex'), current);
+  const result = await f.batch(body);
+  assert.equal(result.synchronized, true);
+  assert.equal(result.results[0].resolved, false);
+  assert.deepEqual(result.fileResults, []);
+  assert.deepEqual(result.proposalResults, []);
+  assertMixedPending(f, body, current);
+});
+
+test('batch approval rechecks untouched manuscript bytes and preserves an unrelated file created during staging', async t => {
+  const { f, body } = await mixedBatch('accept');
+  t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('no links'), { code: 'ENOTSUP' }); });
+  const copy = fs.copyFileSync;
+  t.mock.method(fs, 'copyFileSync', (from, to, flags) => {
+    assert.equal(flags, fs.constants.COPYFILE_EXCL);
+    copy(from, to, flags);
+    if (to === f.abs('figures/new.png')) {
+      fs.writeFileSync(f.abs('main.tex'), 'concurrent save\n');
+      fs.writeFileSync(f.abs('figures/author.png'), 'author figure');
+    }
+  });
+  await f.batch(body, 409);
+  assertMixedPending(f, body, 'concurrent save\n');
+  assert.equal(fs.readFileSync(f.abs('figures/author.png'), 'utf8'), 'author figure');
+});
+
+test('batch validation and database failures leave all file types, proposals and text review state intact', async () => {
+  const { f, body } = await mixedBatch('accept');
+  await f.batch({ ...body, proposals: [{ ...body.proposals[0], expectedRevision: 1 }] }, 409);
+  assertMixedPending(f, body);
+  const [deletion, ...other] = body.fileReviews;
+  const { id, filePath, expectedRevision } = deletion;
+  await f.batch({ ...body, fileReviews: other, proposals: [{ id, filePath, expectedRevision }] }, 409);
+  assertMixedPending(f, body);
+  db.exec("CREATE TEMP TRIGGER reject_batch BEFORE UPDATE OF status ON changeset_files WHEN NEW.file_path='figures/new.png' BEGIN SELECT RAISE(ABORT,'failed batch commit'); END");
+  try { assert.match((await f.batch(body, 500)).error, /failed batch commit/); }
+  finally { db.exec('DROP TRIGGER reject_batch'); }
+  assertMixedPending(f, body);
+  assert.equal(fs.existsSync(f.abs('figures')), false);
+  assert.deepEqual({ filePath: 'main.tex', ...changes.getReviewSnapshot(f.id, 'main.tex') }, body.files[0]);
+  assertBatchResults(await f.batch(body), body, 'accepted');
 });
 
 test('eleven figures in one run can be kept, deleted or left pending independently', async () => {
