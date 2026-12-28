@@ -8,7 +8,13 @@ const assets = ref([]);
 const selected = ref(-1);
 const zoom = ref(1);
 const dialog = ref(null);
+const stage = ref(null);
 const fit = ref(true);
+const fitWidth = ref(0);
+let zoomRevision = 0;
+const imageStyle = computed(() => fit.value ? {} : {
+  width: fitWidth.value ? `${fitWidth.value * zoom.value}px` : `${zoom.value * 100}%`,
+});
 let generation = 0;
 let deactivated = false;
 let returnFocus = null;
@@ -16,6 +22,7 @@ const current = computed(() => assets.value[selected.value]);
 
 function close() {
   const wasOpen = selected.value >= 0;
+  zoomRevision++;
   selected.value = -1;
   if (wasOpen && returnFocus?.isConnected) returnFocus.focus();
   returnFocus = null;
@@ -56,17 +63,58 @@ async function open(index) {
   if (!assets.value[index]?.src) return;
   returnFocus = document.activeElement;
   selected.value = index;
-  zoom.value = 1;
-  fit.value = true;
+  fitToWindow();
   await nextTick();
   dialog.value?.querySelector('[aria-label="关闭预览"]')?.focus();
 }
 function move(direction) {
   for (let index = selected.value + direction; index >= 0 && index < assets.value.length; index += direction) {
-    if (assets.value[index]?.src) { selected.value = index; zoom.value = 1; fit.value = true; break; }
+    if (assets.value[index]?.src) { selected.value = index; fitToWindow(); break; }
   }
 }
-function resize(delta) { fit.value = false; zoom.value = Math.max(0.25, Math.min(4, Math.round((zoom.value + delta) * 100) / 100)); }
+function fitToWindow() {
+  zoomRevision++;
+  fit.value = true;
+  zoom.value = 1;
+  fitWidth.value = 0;
+  if (stage.value) stage.value.scrollLeft = stage.value.scrollTop = 0;
+}
+
+// Scale the fitted image, not the full dialog width. A tall page may only
+// occupy half of the viewport when the first wheel event arrives.
+async function resize(delta, pointer) {
+  const pane = stage.value;
+  const img = pane?.querySelector('img');
+  const next = Math.max(0.25, Math.min(4, zoom.value + delta));
+  if (!img || next === zoom.value) return;
+  const before = img.getBoundingClientRect();
+  const rect = pane.getBoundingClientRect();
+  const x = pointer?.clientX ?? rect.left + rect.width / 2;
+  const y = pointer?.clientY ?? rect.top + rect.height / 2;
+  const u = Math.min(1, Math.max(0, (x - before.left) / before.width));
+  const v = Math.min(1, Math.max(0, (y - before.top) / before.height));
+  if (fit.value) fitWidth.value = img.offsetWidth || before.width;
+  const revision = ++zoomRevision;
+  fit.value = false;
+  zoom.value = next;
+  await nextTick();
+  if (revision !== zoomRevision || !before.width || !before.height) return;
+  const after = img.getBoundingClientRect();
+  pane.scrollLeft += after.left + u * after.width - x;
+  pane.scrollTop += after.top + v * after.height - y;
+}
+
+function onWheel(event) {
+  if (!event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.deltaY) return;
+  // Wheel deltas may be pixels, lines or pages. Preserve trackpad precision
+  // and cap a single large notch at a 1.25× step in either direction.
+  const unit = event.deltaMode === 1 ? 3 : event.deltaMode === 2 ? 1 : 100;
+  const steps = Math.max(-1, Math.min(1, -event.deltaY / unit));
+  resize(zoom.value * (1.25 ** steps - 1), event);
+}
 function onKey(event) {
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
   if (event.key === 'ArrowLeft') { event.preventDefault(); move(-1); }
@@ -106,11 +154,13 @@ function onKey(event) {
             <button type="button" aria-label="缩小" :disabled="!fit && zoom <= 0.25" @click="resize(-0.25)">−</button>
             <span class="tool-image-scale">{{ fit ? '适应' : `${Math.round(zoom * 100)}%` }}</span>
             <button type="button" aria-label="放大" :disabled="!fit && zoom >= 4" @click="resize(0.25)">＋</button>
-            <button type="button" aria-label="适应窗口" @click="fit = true; zoom = 1">适应窗口</button>
+            <button type="button" aria-label="适应窗口" @click="fitToWindow">适应窗口</button>
             <button type="button" aria-label="关闭预览" @click="close">✕</button>
           </header>
-          <div class="tool-image-stage" :class="{ fit }"><img :src="current.src" :alt="current.label" :style="fit ? {} : { width: `${zoom * 100}%`, maxWidth: 'none', maxHeight: 'none' }" /></div>
-          <footer class="tool-image-footer">本次工具返回的图像快照 · ← → 切换 · Esc 关闭</footer>
+          <div ref="stage" class="tool-image-stage" :class="{ fit }" @wheel="onWheel">
+            <img :key="current.id" :src="current.src" :alt="current.label" :style="imageStyle" />
+          </div>
+          <footer class="tool-image-footer">本次工具返回的图像快照 · Ctrl + 滚轮缩放 · ← → 切换 · Esc 关闭</footer>
         </section>
       </div>
     </Teleport>
@@ -139,8 +189,8 @@ figcaption { font-size: 11px; color: var(--fg-dim); margin-top: 5px; text-align:
 .tool-image-toolbar button:disabled { opacity: .35; cursor: default; }
 .tool-image-scale { width: 40px; text-align: center; font-size: 12px; }
 .tool-image-stage { flex: 1; min-height: 0; overflow: auto; background: #dce1e9; padding: 16px; text-align: center; }
-.tool-image-stage.fit { display: flex; align-items: center; justify-content: center; }
-.tool-image-stage img { display: block; margin: auto; box-shadow: 0 2px 12px #0002; }
+.tool-image-stage { display: flex; overflow-anchor: none; overscroll-behavior: contain; }
+.tool-image-stage img { display: block; flex: none; margin: auto; max-width: none; max-height: none; box-shadow: 0 2px 12px #0002; }
 .tool-image-stage.fit img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .tool-image-footer { padding: 8px 12px; font-size: 11px; color: var(--fg-dim); text-align: center; }
 button:focus-visible { outline: 2px solid var(--accent, #4c70d8); outline-offset: 3px; }
