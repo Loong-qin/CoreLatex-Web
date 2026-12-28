@@ -3,8 +3,10 @@
 import { historyKeymap } from '@codemirror/commands';
 import { EditorState, Prec, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView, keymap } from '@codemirror/view';
+import { currentReviewRanges } from './diffDecorations.js';
 
 export const setReviewSnapshot = StateEffect.define();
+export const setReviewFocus = StateEffect.define();
 const greenLine = Decoration.line({ class: 'cm-diff-add' });
 
 // computeInlineDiff's `to` covers the last line up to (but not including)
@@ -75,7 +77,27 @@ function loadSnapshot(snapshot, doc) {
     hunks.push(hunk);
     for (const range of decorationsFor(hunk, doc, index in drafts)) ranges.push(range);
   }
-  return { current, hunks, drafts, decorations: Decoration.set(ranges, true), editIndex: null };
+  return { current, hunks, drafts, decorations: Decoration.set(ranges, true), editIndex: null, focus: -1 };
+}
+
+function replaceHunk(decorations, hunk, doc, edited, focused) {
+  const ranges = decorationsFor(hunk, doc, edited);
+  return decorations.update({
+    filterFrom: hunk.from, filterTo: hunk.to, filter: () => false,
+    add: focused ? currentReviewRanges(ranges) : ranges, sort: true,
+  });
+}
+
+// Navigation changes only the previous/current decorations. In particular
+// it must not reinstall the review snapshot, selection or undo history.
+function focusReview(review, doc, index) {
+  const { hunks, drafts, focus } = review;
+  const next = hunks[index] ? index : -1;
+  if (focus === next) return review;
+  let decorations = review.decorations;
+  if (hunks[focus]) decorations = replaceHunk(decorations, hunks[focus], doc, focus in drafts, false);
+  if (hunks[next]) decorations = replaceHunk(decorations, hunks[next], doc, next in drafts, true);
+  return { ...review, decorations, focus: next };
 }
 
 function updateDrafts(review, tr) {
@@ -94,25 +116,29 @@ function updateDrafts(review, tr) {
       const text = newDoc.sliceString(from, end);
       if (text === review.current.slice(old.docStart, old.docEnd)) delete drafts[index];
       else drafts[index] = text;
-      decorations = decorations.update({
-        filterFrom: from, filterTo: hunk.to, filter: () => false,
-        add: decorationsFor(hunk, newDoc, index in drafts), sort: true,
-      });
+      decorations = replaceHunk(decorations, hunk, newDoc, index in drafts, index === review.focus);
     }
     return hunk;
   });
-  return { current: review.current, hunks, drafts, decorations, editIndex };
+  return { current: review.current, hunks, drafts, decorations, editIndex, focus: review.focus };
 }
 
 export const reviewField = StateField.define({
   create: () => null,
   update(review, tr) {
     const snapshot = tr.effects.find(effect => effect.is(setReviewSnapshot));
-    if (snapshot) return loadSnapshot(snapshot.value, tr.newDoc);
-    return review && tr.docChanged ? updateDrafts(review, tr) : review;
+    if (snapshot) review = loadSnapshot(snapshot.value, tr.newDoc);
+    else if (review && tr.docChanged) review = updateDrafts(review, tr);
+    const focus = tr.effects.find(effect => effect.is(setReviewFocus));
+    return review && focus ? focusReview(review, tr.newDoc, focus.value) : review;
   },
   provide: field => EditorView.decorations.from(field, review => review?.decorations ?? Decoration.none),
 });
+
+export function syncReviewFocus(view, index) {
+  const review = view.state.field(reviewField, false);
+  if (review && review.focus !== index) view.dispatch({ effects: setReviewFocus.of(index) });
+}
 
 export function getReviewDrafts(state) {
   return state.field(reviewField, false)?.drafts ?? {};

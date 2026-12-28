@@ -339,7 +339,7 @@ watch(() => store.proposalReviewRequest, async (req) => {
       <!-- 审阅中：修改块导航 + 逐条确认 -->
       <span v-if="reviewingFile(g) && store.diffReview?.hunks?.length" class="rev-nav">
         <button class="rev-btn" :disabled="operationBusy || store.diffReviewSyncing" title="上一处修改" aria-label="上一处修改" @click="store.navDiffHunk(-1)">‹</button>
-        <span class="rev-pos mono" aria-live="polite">
+        <span class="rev-pos mono" :class="{ 'rev-current': !store.diffReviewSyncing && store.diffReview.hunkIdx >= 0 }" aria-live="polite">
           <template v-if="store.diffReviewSyncing">剩余 {{ store.diffReview.hunks.length }} 处</template>
           <template v-else>{{ (store.diffReview.hunkIdx ?? -1) + 1 }}/{{ store.diffReview.hunks.length }}</template>
         </span>
@@ -567,6 +567,13 @@ watch(() => store.proposalReviewRequest, async (req) => {
 .rev-btn { border-radius: 6px; transition: background-color var(--motion-hover) var(--ease-standard), border-color var(--motion-hover) var(--ease-standard), color var(--motion-hover) var(--ease-standard); }
 .rev-btn:hover:not(:disabled) { background: var(--accent-soft); }
 .rev-pos { font-variant-numeric: tabular-nums; }
+.rev-pos.rev-current {
+  color: var(--review-current);
+  font-weight: 700;
+  background: color-mix(in srgb, var(--review-current) 10%, transparent);
+  border-radius: 4px;
+  line-height: 20px;
+}
 .proposal-head { font-weight: 600; }
 .proposal-head > span:first-child { letter-spacing: .01em; }
 .proposal-diff { border-radius: var(--radius-sm); border-color: color-mix(in srgb, var(--border) 85%, var(--bg2)); scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--fg-muted) 38%, transparent) transparent; }

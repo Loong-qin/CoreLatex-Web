@@ -392,10 +392,10 @@ watch(() => store.viewMode, () => scheduleRefresh());
 .ov-mark:hover { transform: scaleY(1.7); }
 .ov-hunk { background: var(--warn); }
 .ov-hunk-cur {
-  background: var(--accent);
+  background: var(--review-current);
   height: 5px;
   margin-top: -2.5px;
-  box-shadow: 0 0 5px color-mix(in srgb, var(--accent) 65%, transparent);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--review-current) 65%, transparent);
   z-index: 3;
 }
 .ov-error { background: var(--danger); }

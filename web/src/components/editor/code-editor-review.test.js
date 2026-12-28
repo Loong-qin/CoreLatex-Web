@@ -18,6 +18,24 @@ vi.mock('../../stores/ui.js', () => ({ useUiStore: () => ({ error: vi.fn(), toas
 vi.mock('../../lib/collabClient.js', () => ({ attachCollab: () => collab.session, detachCollab: vi.fn(), detachProjectCollab: vi.fn(), subscribeProjectPresence: () => () => {}, detachAllCollab: vi.fn(), setPresenceListener: vi.fn(), pendingProjectEdits: vi.fn() }));
 let app, el, awareness, doc;
 const flush = async () => { for (let i = 0; i < 5; i++) { await Promise.resolve(); await nextTick(); } };
+function expectCurrentChange(removed = [], added = []) {
+  const oldBlocks = [...el.querySelectorAll('.cm-diff-del-widget.cm-diff-current')];
+  const newLines = [...el.querySelectorAll('.cm-line.cm-diff-current')];
+  expect(oldBlocks.map(node => node.textContent)).toEqual(removed);
+  expect(newLines.map(line => {
+    // CodeMirror can render the old block inside the new line at the same offset.
+    const copy = line.cloneNode(true);
+    copy.querySelectorAll('.cm-diff-del-widget').forEach(widget => widget.remove());
+    return copy.textContent;
+  })).toEqual(added);
+  const current = [...oldBlocks, ...newLines];
+  expect(el.querySelectorAll('.cm-diff-current')).toHaveLength(current.length);
+  for (const [edge, node] of [['start', current[0]], ['end', current.at(-1)]]) {
+    const markers = el.querySelectorAll(`.cm-diff-current-${edge}`);
+    expect(markers).toHaveLength(node ? 1 : 0);
+    if (node) expect(markers[0]).toBe(node);
+  }
+}
 const changesets = [{ id: 1, applied: true, status: 'pending', files: [{ filePath: 'main.tex', status: 'pending', applied: true }] }];
 async function mount({ room, disk = room, synced = true, initialReview }) {
   const pinia = createPinia(); setActivePinia(pinia);
@@ -55,6 +73,13 @@ describe('CodeEditor atomic review snapshots', () => {
     expect(view.state.field(diffDecoField).size).toBeGreaterThan(0);
     const lines = [...el.querySelectorAll('.cm-line.cm-diff-add')].map((n) => n.textContent);
     expect(lines).not.toContain('context'); expect(lines).not.toContain('human title');
+    expectCurrentChange();
+    s.navDiffHunk(1); await flush();
+    expectCurrentChange(['old first'], ['AI first']);
+    s.navDiffHunk(-1); await flush();
+    expectCurrentChange(['old second'], ['AI second']);
+    s.closeDiffReview(); await flush();
+    expectCurrentChange();
     expect(ytext.toString()).toBe(current);
   });
   it.each([
@@ -130,6 +155,7 @@ describe('CodeEditor atomic review snapshots', () => {
       s.navDiffHunk(1); await flush();
       expect(scroll).toHaveBeenLastCalledWith(s.diffReview.hunks[0].from, { y: 'center', yMargin: 0 });
       s.gotoDiffHunk(selected); await flush();
+      expectCurrentChange([`old ${selected + 1}`], [`new ${selected + 1}`]);
       scroll.mockClear();
       api.post.mockImplementation(async () => {
         const oldLine = `old ${selected + 1}`, newLine = `new ${selected + 1}`;
@@ -144,6 +170,8 @@ describe('CodeEditor atomic review snapshots', () => {
       expect(await s.resolveCurrentHunk(action)).toBe(true); await flush();
       expect(s.diffReview.hunks).toHaveLength(4);
       expect(s.diffReview.hunkIdx).toBe(next);
+      const number = next < selected ? next + 1 : next + 2;
+      expectCurrentChange([`old ${number}`], [`new ${number}`]);
       expect(s.diffReviewSyncing).toBe(false);
       expect(scroll).toHaveBeenCalledTimes(1);
       expect(scroll).toHaveBeenCalledWith(s.diffReview.hunks[next].from, { y: 'center', yMargin: 0 });
@@ -379,6 +407,20 @@ describe('editable signed reviews with live collaboration', () => {
     await flush();
   }
 
+  it('marks only the selected insertion, including new lines typed without changing hunk index', async () => {
+    const { s, view } = await mount({ room: current });
+    await open(s, { ...signed, base: 'title\ncontext\n' });
+    expectCurrentChange();
+    s.navDiffHunk(1); await flush();
+    expectCurrentChange([], ['AI one']);
+    view.dispatch({ changes: { from: current.indexOf('AI one'), insert: 'first draft\n' } });
+    await flush();
+    expectCurrentChange([], ['first draft', 'AI one']);
+    s.navDiffHunk(1); await flush();
+    expectCurrentChange([], ['AI two']);
+    expect(el.querySelectorAll('.cm-line.cm-diff-add')).toHaveLength(3);
+  });
+
   it('attaches a review that predates mounting the code editor and leaves deleted-only snapshots read-only', async () => {
     const { s, ytext, view } = await mount({ room: current, initialReview: signed });
     expect(el.querySelectorAll('.cm-line.cm-diff-add')).toHaveLength(2);
@@ -392,6 +434,8 @@ describe('editable signed reviews with live collaboration', () => {
     expect(el.querySelector('.cm-diff-del-widget')?.textContent).toBe('deleted');
     expect(view.state.readOnly).toBe(true);
     expect(view.contentDOM.getAttribute('contenteditable')).toBe('false');
+    s.navDiffHunk(1); await flush();
+    expectCurrentChange(['deleted']);
   });
 
   it('never persists comment offsets computed from unaccepted draft text', async () => {
@@ -420,20 +464,27 @@ describe('editable signed reviews with live collaboration', () => {
     expect(undo(view)).toBe(false);
     view.dispatch({ selection: { anchor: current.indexOf('AI two') } });
     expect(s.diffReview.hunkIdx).toBe(1);
+    await flush();
+    expectCurrentChange(['old two'], ['AI two']);
     view.dispatch({ changes: { from: 0, insert: 'bad' } });
     expect(view.state.doc.toString()).toBe(current);
     const { from, to } = view.state.doc.line(2);
     view.dispatch({ changes: { from, to, insert: 'draft\nline 2' }, userEvent: 'input.paste' });
     expect(s.diffReview.hunkIdx).toBe(0);
     expect(s.reviewDrafts.get('main.tex').edits).toEqual({ 0: 'draft\nline 2\n' });
+    await flush();
+    expectCurrentChange(['old one'], ['draft', 'line 2']);
     s.navDiffHunk(1); await flush();
+    expectCurrentChange(['old two'], ['AI two']);
     expect(undo(view)).toBe(true);
     expect(s.reviewDrafts.has('main.tex')).toBe(false);
     expect(redo(view)).toBe(true);
     expect(ytext.toString()).toBe(current);
     s.closeDiffReview(); await flush();
+    expectCurrentChange();
     expect(view.state.doc.toString()).toBe(current);
     await open(s);
+    expectCurrentChange();
     expect(view.state.doc.toString()).toBe(current.replace('AI one', 'draft\nline 2'));
     expect(undo(view)).toBe(false);
     s.closeDiffReview(); await flush();
@@ -447,13 +498,17 @@ describe('editable signed reviews with live collaboration', () => {
     const { s, ytext, view } = await mount({ room: current });
     await open(s);
     view.dispatch({ changes: { from: current.indexOf('AI one'), insert: 'draft ' } });
+    await flush();
+    expectCurrentChange(['old one'], ['draft AI one']);
     const next = { base: 'human\n' + base, current: 'human\n' + current, pending: true, revision: 8, reviewProof: 'review-8' };
     api.get.mockResolvedValue(next);
     ytext.insert(0, 'human\n'); await flush();
     expect(s.diffReview.stale).toBe(true);
+    expectCurrentChange();
     expect(view.state.readOnly).toBe(true);
     expect(view.state.doc.toString()).toBe(next.current);
     await s.refreshDiffReview(); await flush();
+    expectCurrentChange();
     expect(s.reviewDrafts.get('main.tex')).toMatchObject({ stale: true, edits: { 0: 'draft AI one\n' } });
     expect(view.state.readOnly).toBe(true);
     s.clearStaleReviewDraft('main.tex'); await flush();

@@ -62,19 +62,21 @@ export const diffDecoField = StateField.define({
 /** 非真实侧的内容块：del=红底旧行（删除线），add=绿底预览插入行。
  * marks 是每行的字词级变动字符段 [start,end]（closeHunk 配对后回填），渲染时加深标注 */
 class DiffGhostWidget extends WidgetType {
-  constructor(lines, tone) {
+  constructor(lines, tone, focusClass = '') {
     super();
     this.lines = lines;
     this.tone = tone; // 'del' | 'add'
+    this.focusClass = focusClass;
     this.marks = [];
   }
   eq(other) {
-    return other instanceof DiffGhostWidget && other.tone === this.tone && other.lines.join('\n') === this.lines.join('\n')
+    return other instanceof DiffGhostWidget && other.tone === this.tone && other.focusClass === this.focusClass && other.lines.join('\n') === this.lines.join('\n')
       && JSON.stringify(other.marks) === JSON.stringify(this.marks);
   }
   toDOM() {
     const wrap = document.createElement('div');
     wrap.className = `cm-diff-${this.tone}-widget`;
+    if (this.focusClass) wrap.className += ' ' + this.focusClass;
     this.lines.forEach((line, i) => {
       const row = document.createElement('div');
       row.className = `cm-diff-${this.tone}`;
@@ -96,6 +98,23 @@ class DiffGhostWidget extends WidgetType {
   ignoreEvent() {
     return true;
   }
+}
+
+// Style the actual visual rows, not the text interval. A deletion is a
+// zero-length widget anchored to an otherwise unchanged line. Keep the
+// diff cache immutable so navigating never leaves another item highlighted.
+export function currentReviewRanges(ranges) {
+  const rows = ranges.filter(r => r.value.spec.widget || r.value.spec.class === 'cm-diff-add');
+  return ranges.map(range => {
+    const { widget, class: cls } = range.value.spec;
+    if (!widget && cls !== 'cm-diff-add') return range;
+    const focus = 'cm-diff-current' + (range === rows[0] ? ' cm-diff-current-start' : '') +
+      (range === rows.at(-1) ? ' cm-diff-current-end' : '');
+    if (!widget) return Decoration.line({ class: cls + ' ' + focus }).range(range.from);
+    const copy = new DiffGhostWidget(widget.lines, widget.tone, focus);
+    copy.marks = widget.marks;
+    return Decoration.widget({ ...range.value.spec, widget: copy }).range(range.from);
+  });
 }
 
 // 碎片合并：被 ≤ gap 字符的相同内容隔开的变化段并成一段，避免标注碎成小方块

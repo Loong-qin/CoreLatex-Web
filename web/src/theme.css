@@ -558,6 +558,12 @@ html.light .cm-editor .cm-content ::selection {
 }
 
 /* Diff text keeps sufficient contrast against paper surfaces. */
+/* Blue identifies the pending decision independently of red/green diff tones. */
+:root { --review-current: #245eb5; }
+html.dark { --review-current: #8ec5ff; }
+@media (forced-colors: active) {
+  :root, html.dark { --review-current: Highlight; }
+}
 html.light .cm-editor .cm-line.cm-diff-add { color: #17673f; }
 html.light .cm-editor .cm-diff-del-widget .cm-diff-del { color: #a43d39; }
 html.light .cm-editor .cm-diff-add .cm-diff-add-mark { background: #a4dbbb; color: #164c2e; }
