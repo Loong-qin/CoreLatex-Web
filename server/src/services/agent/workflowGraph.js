@@ -63,13 +63,14 @@ export const WORKFLOW_GRAPH_PROMPT = '## 标准工作流程（始终启用）\n'
   '直接解答可以直接回答。执行委托时读取必要的当前内容、执行并核验，无需规划工具。\n' +
   '复用当前且仍可见的读取结果。编辑正文仅修改已读范围，覆盖前读全。文本草稿冲突时分别核对 read_file 的默认视图和 view="project"，用 write_file 的 rebase 参数合并并保留用户修改。\n' +
   '来源核查需要实际原文，本地原始资料可用 read_file({path,purpose:"source"}) 读取。候选摘要和稿件本身只用于定位待核实的主张。\n' +
-  '本轮正式排版文件有净改动时，用 compile_and_preview 核验当前暂存版本。编译后的读取、资料核查和排版检查沿用仍有效的结果，同版本换页可复用编译。任务范围允许改稿时，根据真实源码错误修正并复查。只读诊断报告实际结果。配额、服务或预览问题如实说明。相同输入反复失败时停止重试。';
+  '本轮正式排版文件有净改动时，既核对修改位置，又必须检查最终稿的全文布局，即使只改一个数字。用 compile_and_preview 省略 pages，按需选 pagesPerSheet，逐批看完全文拼图；用 pages 细看修改页或疑点。再次改稿后按新版本复查。同版本换页可复用编译。任务范围允许改稿时，根据真实源码错误修正并复查。只读诊断报告实际结果。配额、服务或预览问题如实说明。相同输入反复失败时停止重试。';
 
 // A per-run controller: it authorizes tool ordering and decides whether the
 // model may finalize. Snapshots are projections of these gates, not a separate
 // cosmetic progress tracker. No provider or orchestration dependency is needed.
 export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true, maxCorrections = 2, layoutCoverage, task } = {}) {
   let latestPreview = null;
+  let lastLayoutGap = null;
   let planned = false, contextRead = false, sourceRead = false, diagnosticReadOnly = false;
   let needsContext = false, needsSources = false, needsCompile = false, needsDiagnosis = false;
   const declaredSources = new Set(), workspaceSourcesRead = new Set();
@@ -313,14 +314,16 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
       graph.currentNode = waitingState.id; graph.status = 'running'; waitingState = null; publish();
     },
     prepareCompletion({ changedPaths = [], renderChangedPaths = changedPaths } = {}, { consumeCorrection = true } = {}) {
-      const requiresCompile = needsCompile || renderChangedPaths.some(value => RENDER_PATH.test(value));
+      const edited = renderChangedPaths.some(value => RENDER_PATH.test(value));
+      const requiresCompile = needsCompile || edited;
       if (compileBlock?.fatal) {
         graph.currentNode = 'verify'; graph.status = 'failed'; graph.detail = compileBlock.reason;
         Object.assign(node('verify'), { status: 'failed', detail: compileBlock.reason, blocked: true, code: compileBlock.code });
         publish();
         return { ready: false, failed: true, blocked: true, code: compileBlock.code, reason: compileBlock.reason, limitReached: false };
       }
-      const layoutGap = compiledRevision === revision && layoutCoverage?.missing(latestPreview, task);
+      const layout = compiledRevision === revision && layoutCoverage?.inspect(latestPreview, task, edited);
+      const layoutGap = layout?.gap;
       const { reason, target } = workflowGate({ planned, needsContext, contextRead, needsSources, sourceRead: hasSourceBody(), allowWebAccess, layoutGap,
         compileBlock, compileStale, requiresCompile, compileFailed, compiledRevision, revision, needsDiagnosis, compileAttempted });
       if (!reason) {
@@ -330,16 +333,26 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
           }
         }
         if (!compileFailed && (requiresCompile || needsSources || needsContext)) Object.assign(node('verify'), { status: 'completed', detail: requiresCompile ? '最新暂存版本已通过编译验证' : '本轮上下文/来源证据已核对' });
+        if (layout?.complete) node('verify').detail = '当前 PDF 共 ' + layout.total + ' 页，全部页面已送达视觉模型';
+        if (layout?.notice) node('verify').detail = '编译成功。' + layout.notice;
         graph.detail = '已满足当前路线的交付条件';
         enter('deliver', '已满足当前路线的交付条件'); publish();
-        return { ready: true };
+        return layout?.notice ? { ready: true, layoutNotice: layout.notice } : { ready: true };
       }
       graph.currentNode = target;
       node(target).detail = reason;
-      if (!consumeCorrection) {
+      // A new batch of the same PDF advances a finite page range. It is
+      // not a failed correction. Repeats and different snapshots still cost one.
+      let advanced = false;
+      if (reason === layoutGap) {
+        advanced = lastLayoutGap?.id === latestPreview.previewId && layout.count > lastLayoutGap.count;
+        lastLayoutGap = { id: latestPreview.previewId, count: layout.count };
+      }
+      if (!consumeCorrection || advanced) {
         if (node(target).status !== 'failed') node(target).status = 'running';
         graph.detail = reason; publish();
-        return { ready: false, failed: false, reason, message: '【标准工作流程】' + reason };
+        return { ready: false, failed: false, reason, message: '【标准工作流程】' + reason,
+          ...(advanced ? { layoutAdvanced: true } : {}) };
       }
       if (corrections >= maxCorrections) {
         graph.status = 'failed'; node(target).status = 'failed'; graph.detail = reason; publish();

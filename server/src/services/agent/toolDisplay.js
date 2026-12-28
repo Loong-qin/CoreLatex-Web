@@ -89,6 +89,32 @@ function previewRange({ firstPage, lastPage }) {
   return firstPage === lastPage ? `第 ${firstPage} 页` : `第 ${firstPage}–${lastPage} 页`;
 }
 
+const FIELD_LIMIT = 500;
+function columnGapFields({ overview, columnGaps }, pages) {
+  const range = overview?.sheets > 0 && previewRange(overview);
+  const lines = new Map();
+  // A detail image can refine a sheet estimate for the same page.
+  for (const gaps of [overview?.columnGaps, columnGaps]) {
+    if (!Array.isArray(gaps)) continue;
+    for (const gap of gaps) {
+      const { page, side, percent } = gap || {};
+      if (!Number.isSafeInteger(page) || page < 1 || !['left', 'right'].includes(side) ||
+          !Number.isFinite(percent) || percent <= 0 || percent > 100) continue;
+      if (!pages.includes(page) && !(range && page >= overview.firstPage && page <= overview.lastPage)) continue;
+      const columns = side === 'right' ? '右栏比左栏' : '左栏比右栏';
+      lines.set(page, `第 ${page} 页${columns}多留白约页高的 ${percent}%`);
+    }
+  }
+  // Break a long overview between pages, never in the middle of an estimate.
+  const fields = [];
+  for (const line of lines.values()) {
+    const last = fields.length - 1;
+    if (last < 0 || fields[last].length + line.length >= FIELD_LIMIT) fields.push(line);
+    else fields[last] += '\n' + line;
+  }
+  return fields;
+}
+
 // A sheet has a caption, never a single page number. The viewer prefers page over label.
 export function toolImageDisplay(image, number) {
   if (image.kind === 'overview') {
@@ -103,7 +129,7 @@ export function buildToolDisplay(name, input = {}, output, { meta = {}, images =
   const fallbackTitle = `${name.startsWith('mcp__') ? '外部工具' : '其他工具'}（${name || '未命名'}）`;
   const [kind, title] = Object.hasOwn(SPECS, name) ? SPECS[name] : ['generic', sanitizeToolText(fallbackTitle, 500)];
   const d = { version: 1, kind, title, summary: '', fields: [] };
-  const field = (label, value) => { if (value !== undefined && value !== null && value !== '') d.fields.push({ label, value: sanitizeToolText(value, 500) }); };
+  const field = (label, value) => { if (value !== undefined && value !== null && value !== '') d.fields.push({ label, value: sanitizeToolText(value, FIELD_LIMIT) }); };
   const text = (value, key = 'text', max = 16_000) => {
     if (value == null || value === '') return;
     d[key] = sanitizeToolText(value, max);
@@ -193,6 +219,7 @@ export function buildToolDisplay(name, input = {}, output, { meta = {}, images =
       if (c.reused) field('页面来源', c.renderedFromCache ? '复用本轮页面快照' : '由本轮 PDF 快照重新渲染');
       field('文档页数', c.totalPages || undefined);
       field(overview ? '高清单页' : '已读取页面', pages.join('、'));
+      for (const details of columnGapFields(c, pages)) field('疑似单栏底部留白', details);
       field('编译引擎', c.engine); compileTiming(c);
       if (!overview || pages.length) field(overview ? '单页精度' : '图像精度', c.dpi ? `${c.dpi} DPI` : undefined);
       field('版本', c.previewMode === true ? '磁盘基线 + 本轮暂存修改（隔离预览）' : c.previewMode === false ? '项目正式版本' : undefined);

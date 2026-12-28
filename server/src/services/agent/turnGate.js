@@ -359,6 +359,7 @@ export function createTurnHandlers({
     const facts = state.evidence();
     if (workflow && !state.runFailed) {
       const gate = orchestrator.checkWorkflow(facts);
+      state.layoutNotice = gate.layoutNotice;
       if (gate.failed) { state.requestHandoff(gate); return []; }
       if (!gate.ready) {
         state.workflowFollowUp = true;

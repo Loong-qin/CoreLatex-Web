@@ -420,6 +420,7 @@ export async function finalizeRunDelivery({
       if (summary) blocks = [[firstIndex, summary + (hasAnswer ? '\n\n' + firstText : '')], ...rest];
     }
     state.commitNarration(blocks, { atEnd: true });
+    if (state.layoutNotice && !state.runFailed) state.appendNote(state.layoutNotice, { prefix: '\n\n' });
   }
 
   if (mixedStatus) state.appendNote(mixedStatus, { prefix: '\n\n' });

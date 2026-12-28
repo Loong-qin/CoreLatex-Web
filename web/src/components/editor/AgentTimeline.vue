@@ -191,7 +191,8 @@ const textHtml = computed(() =>
 );
 
 function rowTitle(r, i) {
-  const parts = [`${r.label}${r.summary ? ` ${r.summary}` : ''}`];
+  const summary = r.display?.previewScope || r.summary;
+  const parts = [`${r.label}${summary ? ` ${summary}` : ''}`];
   const d = formatDuration(r.ms);
   if (d) parts.push(`耗时 ${d}`);
   parts.push(open.value[rowKey(r, i)] ? '收起详情' : '查看详情');
@@ -257,7 +258,8 @@ function toggle(row, index) {
               <el-icon v-else><component :is="iconOf(r)" /></el-icon>
             </span>
             <span class="tl-phrase">{{ r.label }}</span>
-            <span v-if="r.display?.summary || r.summary" class="tl-summary" :title="r.summary">{{ r.mcp ? r.summary : (r.display?.summary || r.summary) }}</span>
+            <span v-if="r.display?.previewScope" class="tl-summary tl-preview-scope" :title="r.display.summary">{{ r.display.previewScope }}</span>
+            <span v-else-if="r.display?.summary || r.summary" class="tl-summary" :title="r.summary">{{ r.mcp ? r.summary : (r.display?.summary || r.summary) }}</span>
             <span class="tl-row-status">{{ r.state === 'running' ? '进行中' : r.state === 'error' ? '失败' : r.state === 'cancelled' ? '已取消' : '' }}</span>
             <span v-if="r.ms != null" class="tl-duration">{{ formatDuration(r.ms) }}</span>
             <svg class="tl-chevron" :class="{ expanded: open[rowKey(r, i)] }" viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2 4 4-4 4" /></svg>
@@ -405,6 +407,7 @@ function toggle(row, index) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tl-preview-scope { flex-basis: 0; white-space: normal; overflow-wrap: anywhere; }
 .tl-body {
   margin: 2px 0 4px 17px;
   min-width: 0;

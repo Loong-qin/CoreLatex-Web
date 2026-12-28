@@ -66,6 +66,32 @@ function normalize(display, fallbackKind) {
   };
 }
 
+// Display v1 stores the pages actually returned in fields. Requested pages may
+// have been dropped, and a later batch says nothing about earlier batches.
+function compilePreviewScope(fields) {
+  const value = label => fields.find(field => field.label === label)?.value;
+  const total = Number(value('文档页数'));
+  const count = Number.isSafeInteger(total) && total > 0 ? total : 0;
+  const suffix = count ? `（共 ${count} 页）` : '';
+  const range = value('拼图范围');
+  if (range) {
+    const match = /^第 (\d+)(?:–(\d+))? 页$/.exec(range);
+    if (!match) return '';
+    const first = Number(match[1]), last = Number(match[2] || match[1]);
+    if (first < 1 || last < first || !Number.isSafeInteger(last) || (count && last > count)) return '';
+    const scope = first === 1 && last === count ? `全部 ${count} 页`
+      : `本批${range}${suffix}${last < count ? ' · 后续页需另查' : ''}`;
+    const sparse = value('疑似大留白页');
+    return `全文布局拼图 · ${scope}${sparse ? ` · ${sparse.split('、').length} 页疑似有大面积留白` : ''}`;
+  }
+  const pages = value('已读取页面') || value('高清单页');
+  if (!pages || !/^\d+(?:、\d+)*$/.test(pages)) return '';
+  const selected = new Set(pages.split('、').map(Number));
+  if ([...selected].some(p => !Number.isSafeInteger(p) || p < 1 || (count && p > count))) return '';
+  if (selected.size === count) return `全文预览 · 共 ${count} 页`;
+  return `局部核验 · 第 ${pages} 页${suffix}`;
+}
+
 // Old records have no artifact reference. Their bytes are deliberately not
 // reconstructed from potentially cut-off logs and never replaced with live files.
 export function toolPresentation({ name = '', input, result, display, state = 'ok' } = {}) {
@@ -75,6 +101,9 @@ export function toolPresentation({ name = '', input, result, display, state = 'o
     // Stored titles may predate localization or come from an external provider.
     // The tool identity is stable; its current Chinese label is authoritative.
     if (name) shown.title = sanitizeToolText(toolLabel(name), 500);
+    if (name === 'compile_and_preview' && state === 'ok') {
+      shown.previewScope = compilePreviewScope(shown.fields);
+    }
     if (name === 'delete_file' && (object(result)?.scope === 'workspace' || String(object(input)?.path || '').startsWith('_workspace/'))) {
       shown.title = '删除工作区文件';
     }

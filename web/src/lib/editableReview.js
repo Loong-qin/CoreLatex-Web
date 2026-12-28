@@ -148,6 +148,26 @@ export function getReviewHunks(state) {
   return state.field(reviewField, false)?.hunks ?? [];
 }
 
+// Deletions are read-only widgets. They have no text range or selection
+// event, and may sit at the start of an otherwise unchanged line.
+export function clickedReviewHunk(view, target, fallback) {
+  const row = target?.closest?.('.cm-diff-del-widget, .cm-line.cm-diff-add');
+  if (!row || !view.contentDOM.contains(row)) return -1;
+  const deleted = row.classList.contains('cm-diff-del-widget');
+  const pos = view.posAtDOM(row, 0);
+  const hunks = view.state.field(reviewField, false)?.hunks ?? fallback;
+  const index = hunks.findIndex(h => deleted
+    ? h.dels > 0 && h.from === pos
+    : h.adds > 0 && h.from <= pos && pos <= h.to);
+  // A widget ignores native selection. Otherwise the next keystroke
+  // would still edit the previously focused change. At a pure deletion
+  // this position belongs to read-only context, never to an editable row.
+  if (deleted && index >= 0 && !view.state.readOnly) {
+    view.dispatch({ selection: { anchor: pos } });
+  }
+  return index;
+}
+
 export function getReviewEditIndex(update) {
   for (const tr of update.transactions) {
     if (!tr.docChanged) continue;

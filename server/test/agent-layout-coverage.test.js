@@ -69,3 +69,67 @@ test('only successful image-bearing model requests contribute coverage, explicit
   assert.equal(runtime.layoutCoverage.missing(proof), '');
   assert.ok(runtime.layoutCoverage.missing({ ...proof, previewId: 'another-worker' }));
 });
+
+function detail(id, page = 11, totalPages = 21) {
+  const msg = batch(id, [[page, page]]);
+  Object.assign(msg.details.compileEvidence, { totalPages, overviewStarted: false, overview: undefined });
+  return msg;
+}
+
+test('a local correction requires every page of the final layout, even without layout keywords', async () => {
+  const runtime = createOrchestrationRuntime();
+  const graph = createWorkflowGraph({ layoutCoverage: runtime.layoutCoverage, task: '请把表格里的 417 改为 983。' });
+  graph.plan({ scenario: 'edit', summary: '核对数值' });
+  graph.toolEnd('read_file', { succeeded: true });
+  const edits = { changedPaths: ['main.tex'], renderChangedPaths: ['main.tex'] };
+  const check = async (msg, facts = edits) => {
+    msg.details.compileEvidence.totalPages = 21;
+    graph.toolEnd('compile_and_preview', { succeeded: true, compileEvidence: msg.details.compileEvidence });
+    await send(runtime, [msg]);
+    return graph.prepareCompletion(facts, { consumeCorrection: false });
+  };
+  const local = detail('old');
+  assert.equal((await check(local, { ...edits, renderChangedPaths: [] })).ready, true, 'comments only');
+  assert.match((await check(local)).reason, /overviewFrom:1\}/);
+  assert.match((await check(batch('old', [[1, 10], [12, 21]]))).reason, /overviewFrom:11\}/);
+  assert.equal((await check(batch('old', [[11, 11]]))).ready, true);
+  assert.equal((await check(local)).ready, true, 'later detail does not reset current sheets');
+  graph.toolEnd('edit_file', { succeeded: true, outcome: { changed: true, scope: 'project' }, changedPaths: edits.changedPaths });
+  assert.match(graph.prepareCompletion(edits).reason, /尚未验证/);
+  assert.match((await check(detail('final'))).reason, /overviewFrom:1\}/);
+  const invalid = detail('final');
+  invalid.details.compileEvidence.previewStatus = 'failed';
+  assert.match((await check(invalid)).reason, /overviewFrom:1\}/);
+  assert.equal((await check(batch('final', [[1, 16], [17, 21]]))).ready, true);
+  assert.match(graph.snapshot().nodes.find(n => n.id === 'verify').detail, /21 页/);
+});
+
+test('continued progress on one PDF does not exhaust corrections, but repeated gaps do', async () => {
+  const runtime = createOrchestrationRuntime();
+  const graph = createWorkflowGraph({ layoutCoverage: runtime.layoutCoverage, maxCorrections: 1 });
+  graph.plan({ scenario: 'answer', summary: '更新表格' });
+  const check = async (first) => {
+    const msg = batch('same', [[first, first + 1]]);
+    graph.toolEnd('compile_and_preview', { succeeded: true, compileEvidence: msg.details.compileEvidence });
+    await send(runtime, [msg]);
+    return graph.prepareCompletion({ changedPaths: ['figures/data.csv'] });
+  };
+  for (const first of [1, 3, 5, 7, 9]) assert.equal((await check(first)).failed, false);
+  assert.equal((await check(9)).limitReached, true);
+});
+
+test('single-page edits need no duplicate sheet, unavailable visual checks are disclosed', async () => {
+  const runtime = createOrchestrationRuntime();
+  const graph = createWorkflowGraph({ layoutCoverage: runtime.layoutCoverage });
+  graph.plan({ scenario: 'answer', summary: '修改正文' });
+  const local = detail('one', 1, 1);
+  const check = proof => {
+    graph.toolEnd('compile_and_preview', { succeeded: true, compileEvidence: proof });
+    return graph.prepareCompletion({ changedPaths: ['main.tex'] });
+  };
+  await send(runtime, [local]);
+  assert.equal(check(local.details.compileEvidence).ready, true);
+  const proof = detail('many').details.compileEvidence;
+  assert.match(check({ ...proof, vision: false }).layoutNotice, /不支持图像/);
+  assert.match(check({ ...proof, totalPages: 0 }).layoutNotice, /未取得/);
+});

@@ -58,6 +58,38 @@ function checkCleanup() {
   assert.equal(fs.readFileSync(pdfPath, 'ascii'), samplePdf());
 }
 
+test('compare column bottoms independently of full-width tables, folios and rules', async () => {
+  const { inspectWhitespace, columnGapHint } = await import('../src/services/agent/pdfOverview.js');
+  const w = 300, h = 400;
+  function paper(left, right, single = false, splitFooter = false) {
+    const pixels = Buffer.alloc(w * h, 255);
+    const ink = (y, from, to) => pixels.fill(30, y * w + from, y * w + to);
+    for (let y = 35; y < 125; y += 8) ink(y, 25, 275);
+    for (let y = 130; y < 372; y += 8) {
+      for (let dy = 0; dy < 3; dy++) {
+        if (y <= left) ink(y + dy, 26, single ? 174 : 145);
+        if (y <= right) ink(y + dy, 155, 274);
+      }
+    }
+    if (splitFooter) {
+      ink(367, 25, 145);
+      ink(367, 155, 275);
+    } else ink(373, 25, 275);
+    ink(374, 26, 73);
+    ink(374, 230, 274);
+    ink(392, 130, 169);
+    return inspectWhitespace(pixels, w, h, 11);
+  }
+  assert.deepEqual(paper(362, 322), { sparse: true, columnGap: { page: 11, side: 'right', percent: 10 } });
+  assert.match(columnGapHint([paper(322, 362).columnGap]), /第 11 页左栏.*10%/);
+  assert.deepEqual(paper(362, 322, false, true), paper(362, 322), 'split rules and raised footer text');
+  assert.equal(paper(362, 362, false, true).sparse, false);
+  assert.equal(paper(354, 362).sparse, false);
+  assert.equal(paper(362, 322, true).columnGap, undefined, 'no central gutter');
+  assert.equal(paper(282, 282).sparse, true, 'both columns ended early');
+  assert.equal(columnGapHint([]), '');
+});
+
 function fixture(pagesPerSheet, totalPages = 11) {
   const pageImages = new Map();
   return { pdfPath, totalPages, firstPage: 1, pagesPerSheet, pageImages, remember: (key, image) => pageImages.set(key, image) };

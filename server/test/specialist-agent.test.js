@@ -323,7 +323,7 @@ test('a verifier must really compile the frozen snapshot; successful preview doe
   assert.ok(f.state.events.some(event => event.name === 'compile_and_preview' && event.succeeded === true));
 });
 
-test('a verifier cannot pass a whole-document layout review after seeing only one page', async t => {
+test('a verifier cannot pass a staged edit after seeing only the modified page', async t => {
   const { createCompilationCache } = await import('../src/services/agent/tools.js');
   const cache = createCompilationCache();
   process.env.CORELATEX_TEST_LAYOUT_PAGES = '9';
@@ -332,13 +332,13 @@ test('a verifier cannot pass a whole-document layout review after seeing only on
     if (n === 1) return call('compile_and_preview', { pages: '1' });
     if (n === 2) return submit(pass());
     if (n === 3) {
-      assert.match(payload.messages.map(textOf).join('\n'), /overviewFrom:2/);
-      return call('compile_and_preview', { overviewFrom: 2, pagesPerSheet: 4 });
+      assert.match(payload.messages.map(textOf).join('\n'), /overviewFrom:1/);
+      return call('compile_and_preview', { overviewFrom: 1, pagesPerSheet: 4 });
     }
     return submit(pass());
   } });
   f.ctx.compilationCache = cache;
-  const result = await f.run({ userRequest: '逐页检查全文布局。', requireCompile: true });
+  const result = await f.run({ userRequest: '修改表格里的数字。', requireCompile: true });
   assert.equal(result.report.verdict, 'pass');
   assert.equal(f.state.payloads.length, 4);
   assert.equal(f.state.events.filter(e => e.name === 'compile_and_preview' && e.status === 'end').length, 2);

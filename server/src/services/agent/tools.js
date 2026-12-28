@@ -8,7 +8,7 @@ import { persistToolImages } from './artifacts.js';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { runProcess } from '../process.js';
-import { previewOverview } from './pdfOverview.js';
+import { columnGapHint, detailColumnGap, previewOverview } from './pdfOverview.js';
 import { manuscriptScopeError, letterScopeError } from './manuscriptScope.js';
 import { SKILLS_DIR, projectDir as configuredProjectDir } from '../../config.js';
 import { listRuntimeFonts, installFontFiles, installTexPackages } from '../runtimeResources.js';
@@ -373,7 +373,7 @@ export function getToolDefinitions() {
         script: str('脚本相对路径，例如 scripts/render.py'),
         args: str('可选：传给脚本的命令行参数'),
       }, ['skill', 'script'])),
-    fn('compile_and_preview', '编译当前稿件。检查布局时默认按页序返回 PDF 拼图，每次最多 3 张，按提示续看至文末。仅对疑点指定 pages 看单页。相同输入可复用编译，实际编译计入时长配额。',
+    fn('compile_and_preview', '编译当前稿件。改稿后除局部核对外，必须省略 pages 检查最终稿全文拼图，每次最多 3 张，按提示续看至文末。指定 pages 细看修改页或疑点。同版本可复用编译，实际编译计入时长配额。',
       obj({
         pages: str('省略或 "all" 看拼图。仅精查时指定 "3"、"2-4" 或 "1,3,5"，一次最多 8 页。'),
         pagesPerSheet: { type: 'integer', minimum: 2, maximum: 32, description: '每张拼图的最大页数。由你按文档长度和版面密度选择，常规 16，密集图表或双栏可用 6–12，长文粗看可用 24–32。无需询问用户。' },
@@ -1381,8 +1381,16 @@ const TOOL_IMPLS = {
       const generation = cache?.generation;
       const initial = cache ? await compilationFingerprint(ctx, staged, signal, settings) : null;
       const key = initial?.reusable ? initial.key : null;
+      // Dynamic TeX is never a general compilation cache hit. A worker can
+      // still page through its own immutable PDF with a complete, current
+      // recorder manifest. Recompiling between batches would reset coverage.
+      const owner = ctx.previewOwner || 'coordinator';
+      const continuation = !key && initial?.key && cache.proof?.complete && cache.proof.key === initial.key &&
+        cache.entry?.inputManifest?.complete && cache.entry.overviewOwners.has(owner) &&
+        (input.overviewFrom != null || input.pages);
       if (cache) cache.proof = null;
-      let entry = key && cache.entry?.key === key && (!cache.entry.pdfPath || fs.existsSync(cache.entry.pdfPath)) ? cache.entry : null;
+      let entry = (continuation || (key && cache.entry?.key === key)) &&
+        (!cache.entry.pdfPath || fs.existsSync(cache.entry.pdfPath)) ? cache.entry : null;
       if (entry?.inputManifest?.recorded && (await verifyCompilationInputs(entry.inputManifest, { signal }) !== 'current' ||
           cache.entry !== entry || generation !== cache.generation)) entry = null;
       const reused = !!entry;
@@ -1433,6 +1441,9 @@ const TOOL_IMPLS = {
           } catch { signal?.throwIfAborted(); }
         }
 
+        const evidence = ctx.presentation?.compileEvidence;
+        if (evidence) Object.assign(evidence, { totalPages, previewId: entry.snapshotId + ':' + owner,
+          vision: ctx.vision !== false, overviewStarted: entry.overviewOwners.has(owner) });
         const spec = String(input.pages ?? '').trim();
         const overviewMode = !spec || spec.toLowerCase() === 'all';
         const firstPage = input.overviewFrom ?? 1, pagesPerSheet = input.pagesPerSheet ?? 16;
@@ -1450,10 +1461,6 @@ const TOOL_IMPLS = {
           `警告 ${warnings.length} 条${warnings.length ? '：' + warnings.slice(0, 5).map(w => w.message).join('；') : ''}`,
           ctx.vision === false ? '当前模型不支持图像输入，不能声称已目检排版。' : '',
         ];
-        const evidence = ctx.presentation?.compileEvidence;
-        const owner = ctx.previewOwner || 'coordinator';
-        if (evidence) Object.assign(evidence, { totalPages, previewId: entry.snapshotId + ':' + owner,
-          vision: ctx.vision !== false, overviewStarted: entry.overviewOwners.has(owner) });
         if (overviewMode && !totalPages)
           return { error: '编译成功，但无法确定 PDF 总页数，未生成拼图。请检查 Poppler 的 pdfinfo。可指定 pages 细看，全文布局待核验。' };
         if (overviewMode && totalPages > 1) {
@@ -1471,7 +1478,8 @@ const TOOL_IMPLS = {
             overview.notice,
             overview.nextPage && ctx.vision !== false ? `看完本批再调用 compile_and_preview({overviewFrom:${overview.nextPage},pagesPerSheet:${pagesPerSheet}})。` : '',
             overview.sparsePages.length ? '疑似大块留白页：' + overview.sparsePages.join('、') + '。需结合版面确认，注意自然收尾。' : '',
-            '逐页查图表独占、异常留白、错位和越界。有疑点再用 pages 查看目标页及相邻页。仅报告实际看到的范围，未覆盖页标为待核验。',
+            columnGapHint(overview.columnGaps),
+            '逐页查图表独占、异常留白、错位和越界。双栏须分别检查左右栏末行，忽略页眉页脚、页码和分隔线。即使没有提示也要目检。用 pages 细看疑点及相邻页。仅报告实际看到的范围，未覆盖页标为待核验。',
           ].filter(Boolean).join('\n');
           return { text, images };
         }
@@ -1521,13 +1529,29 @@ const TOOL_IMPLS = {
           totalBytes += image.imageBase64.length; images.push({ ...image });
         }
         if (!images.length) return { error: 'PDF 渲染未产生图像' };
+        const columnGaps = [];
+        if (ctx.vision === true) {
+          // Inspect local grayscale tiles without sending extra images to
+          // the model. Keep the result across DPI changes on this snapshot.
+          entry.columnChecks ??= new Map();
+          for (const { page } of images) {
+            if (!entry.columnChecks.has(page)) {
+              try { entry.columnChecks.set(page, await detailColumnGap(pdfPath, page, signal)); }
+              catch { signal?.throwIfAborted(); } // A missing hint must not lose a usable JPEG.
+            }
+            const gap = entry.columnChecks.get(page);
+            if (gap) columnGaps.push(gap);
+          }
+        }
         const text = [...common,
           reused && renderedFromCache ? '所选页面与精度相同，页面图像也复用本轮快照。' : '',
           `以下为第 ${images.map(i => i.page).join('、')} 页的渲染图像（按顺序对应，渲染精度 ${dpi} DPI）。`,
           droppedPages.length ? `注意：第 ${droppedPages.join('、')} 页因单次图像总量达上限未随本次返回，需要查看请降低 dpi 后分页调用。` : '',
-          totalPages === 1 ? '检查该页图表、留白、溢出和断行。' : '这是局部细看。全文布局检查请省略 pages 调用拼图，并核对至文末。',
+          columnGapHint(columnGaps),
+          '双栏分别核对左、右栏最后一行与版心下边界。页脚、页码和横线不计入正文。一栏到底不能证明另一栏排满。',
+          totalPages === 1 ? '检查该页图表、留白、溢出和断行。' : '这是局部细看。改稿后还须核验该版本全文布局。若尚未查看拼图，请省略 pages 调用并核对至文末。',
         ].filter(Boolean).join('\n');
-        if (ctx.presentation) ctx.presentation.compile = { ...compileMeta, totalPages, pages: images.map(i => i.page), dpi, droppedPages, renderedFromCache: reused && renderedFromCache };
+        if (ctx.presentation) ctx.presentation.compile = { ...compileMeta, totalPages, pages: images.map(i => i.page), dpi, droppedPages, columnGaps, renderedFromCache: reused && renderedFromCache };
         return { text, images };
       } finally {
         // The project (including an unstaged dependency) can change during TeX
@@ -1560,7 +1584,7 @@ const TOOL_IMPLS = {
               if (success) cache.proof = { key: initial.key, previewMode, formalOnly, complete: proved,
                 manifest: manifest?.complete ? manifest : null };
               if (success && proved && evidence) evidence.inputsCurrent = true;
-              if (key && (!success || proved)) {
+              if ((key && !success) || (success && proved && (key || entry.overviewOwners.size))) {
                 if (!reused) { retireCompilationEntry(cache); cache.entry = entry; entry.retired = false; }
               }
             }

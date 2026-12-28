@@ -16,6 +16,7 @@ import { pruneContextImages } from './contextImages.js';
 import { reportEnvelope } from './collaborationReports.js';
 import { createRetryingStream } from './requestRetry.js';
 import { filterMeaningfulChanges } from './changesets.js';
+import { renderAffectingPaths } from './workflowGraph.js';
 import { assessExecutionClaims } from './executionEvidence.js';
 import { assertParallelEditSession, createEditorDraft, restoreEditorDraft, validateEditorTool, validateEditorChanges } from './parallelEdits.js';
 import { safeToolInput, toolDigest } from './toolDigest.js';
@@ -269,6 +270,7 @@ export async function runSpecialistAgent({ task, dependencies = [], revision, ct
     }
     const snapshot = isEditor ? createEditorDraft(editorSession, editorTaskId) : freeze(structuredClone(ctx.changesetBuffer || []));
     const changed = filterMeaningfulChanges(snapshot);
+    const needsOverview = task.role === 'verifier' && renderAffectingPaths(changed).length > 0;
     coveredChanges = changed.filter(file => !task.readScope || task.readScope.includes(file.path));
     const currentDraft = snapshot.find(item => item.path === ctx.currentFile && item.encoding !== 'base64');
     const localCtx = {
@@ -357,7 +359,7 @@ export async function runSpecialistAgent({ task, dependencies = [], revision, ct
               : '编译在实际执行前受阻，不能报告已完成诊断或验证；请根据结构化阻塞信息报告 blocked。' };
           if (requireCompile && !compileAttempted) return { error: '缺少真实编译尝试的执行证据；请编译，或如实报告 blocked。' };
           if (task.role === 'verifier' && candidate.verdict === 'pass') {
-            const gap = requestRuntime.layoutCoverage?.missing(latestPreview, userRequest + '\n' + task.task);
+            const gap = requestRuntime.layoutCoverage?.missing(latestPreview, userRequest + '\n' + task.task, needsOverview);
             if (gap) return { error: gap + '无法补查时如实报告 blocked。' };
           }
           if (requireCompile && !compileSucceeded && candidate.verdict === 'pass') {

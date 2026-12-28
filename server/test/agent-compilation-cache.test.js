@@ -58,6 +58,12 @@ process.stdout.write(fs.readFileSync(args.at(-2),'utf8'));`);
 const fs=require('node:fs'),path=require('node:path'),m=process.env.CORELATEX_CACHE_MARKERS;
 const pdf=process.argv.at(-2),page=process.argv[process.argv.indexOf('-f')+1],dpi=process.argv[process.argv.indexOf('-r')+1];
 fs.appendFileSync(path.join(m,'renders'),JSON.stringify({pdf,page,dpi})+'\n');
+if (process.argv.includes('-gray')) {
+  const last = Number(process.argv[process.argv.indexOf('-l') + 1]);
+  const tile = Buffer.concat([Buffer.from('P5\n24 32\n255\n'), Buffer.alloc(24 * 32, 50)]);
+  for (let i = Number(page); i <= last; i++) fs.writeFileSync(process.argv.at(-1) + '-' + i + '.pgm', tile);
+  return;
+}
 const finish=()=>fs.writeFileSync(process.argv.at(-1)+'-'+page+'.jpg',fs.readFileSync(pdf)+' page='+page+' dpi='+dpi);
 if(fs.existsSync(path.join(m,'hold-render'))){fs.writeFileSync(path.join(m,'render-running'),'');const t=setInterval(()=>{if(fs.existsSync(path.join(m,'release-render'))){clearInterval(t);finish();}},5);}else finish();`);
 });
@@ -306,7 +312,9 @@ for (const mode of ['readonly', 'workspace-notes', 'changed-input', 'pdf-review'
     proposal = draft.publish();
     assert.ok(proposal.id);
   }
-  const fakePopplerPath = "'" + process.env.PATH.replaceAll("'", "'\\''") + "'";
+  // Bash needs a POSIX search path even when Node is running on Windows.
+  const fixtureBin = path.relative(f.workspaceDir, bin).split(path.sep).join('/');
+  const fakePopplerPath = "'" + fixtureBin.replaceAll("'", "'\\''") + "':\"$PATH\"";
   db.prepare('INSERT INTO settings(user_id, agent_config) VALUES(?,?)')
     .run(f.user.id, JSON.stringify(blockedQa ? { graphOrchestration: true } : {}));
   let requests = 0;
@@ -327,7 +335,7 @@ for (const mode of ['readonly', 'workspace-notes', 'changed-input', 'pdf-review'
         const refreshRequested = payload.messages.some(m => m.role === 'user' && String(m.content).includes('【当前文件版本核对】'));
         if (!noteReads || noteReads === 1 && refreshRequested) return call('read_file', { path: '_workspace/qa.txt' });
       }
-      if (!count('compile_and_preview')) return call('compile_and_preview', { pages: '1' });
+      if (!count('compile_and_preview')) return call('compile_and_preview', diagnosis ? { pages: '1' } : {});
       if (mode === 'net-reverted' && count('edit_file') < 3) return call('edit_file', count('edit_file') === 1
         ? { path: 'main.tex', search: 'updated', replace: 'temporary' }
         : { path: 'main.tex', search: 'temporary', replace: 'updated' });
@@ -340,7 +348,7 @@ for (const mode of ['readonly', 'workspace-notes', 'changed-input', 'pdf-review'
       if (!scripts && !changedRead) return call('run_in_workspace', { command: mode === 'changed-input'
         ? 'printf changed > ../refs.bib' : mode === 'workspace-notes' ? 'printf verified > check.txt' : 'wc -l ../main.tex' });
       if (mode === 'changed-input' && count('compile_and_preview') < 2 && payload.messages.some(m => m.role === 'user' && String(m.content).includes('【标准工作流程】')))
-        return call('compile_and_preview', { pages: '1' });
+        return call('compile_and_preview', {});
       res.end(sse({ delta: { content: diagnosis ? '编译成功。本轮没有修改文件。' : '已完成编辑，编译成功，请审核。' } }) + sse({ delta: {}, finish_reason: 'stop' }) + 'data: [DONE]\n\n');
     });
   });
@@ -391,6 +399,68 @@ for (const mode of ['readonly', 'workspace-notes', 'changed-input', 'pdf-review'
     llm.closeAllConnections(); await new Promise(resolve => llm.close(resolve));
   }
 });
+
+test('a dynamic template reuses a frozen PDF between overview batches but recompiles on restart', async () => {
+  const f = fixture();
+  dynamicTemplate(f);
+  const compile = getPiTools(f).find(tool => tool.name === 'compile_and_preview');
+  const inspect = async (id, input) => (await compile.execute(id, input)).details.compileEvidence;
+  const detail = await inspect('detail', { pages: '1' });
+  const repeat = await inspect('repeat', { pages: '1' });
+  assert.equal(detail.inputKey, null);
+  assert.equal(repeat.reused, false);
+  assert.notEqual(repeat.previewId, detail.previewId);
+
+  const first = await inspect('start', { pagesPerSheet: 2 });
+  assert.ok(first.previewId);
+  assert.equal(first.inputsCurrent, true);
+  assert.equal(first.reused, false);
+  assert.equal(first.overview.nextPage, 7);
+  assert.deepEqual(first.previewRanges, [[1, 2], [3, 4], [5, 6]]);
+  const pdf = lines(f, 'pdfs').at(-1);
+  const next = await inspect('next', { overviewFrom: 7, pagesPerSheet: 2 });
+  assert.equal(next.reused, true);
+  assert.equal(next.inputsCurrent, true);
+  assert.equal(next.previewId, first.previewId);
+  assert.deepEqual(next.previewRanges, [[7, 8], [9, 10], [11, 12]]);
+  assert.ok(lines(f, 'renders').slice(-6).every(line => JSON.parse(line).pdf === pdf));
+  assert.equal(lines(f, 'compiles').length, 3);
+
+  const restart = await inspect('restart', { pagesPerSheet: 2 });
+  assert.equal(restart.reused, false);
+  assert.notEqual(restart.previewId, first.previewId);
+  assert.equal(fs.existsSync(pdf), false);
+});
+
+for (const change of ['source', 'owner', 'recorded dependency', 'incomplete manifest']) {
+  test('dynamic overview continuation requires a new PDF: ' + change, async () => {
+    const { checkCompilationFreshness } = await import('../src/services/agent/tools.js');
+    const f = fixture();
+    dynamicTemplate(f);
+    const dependency = path.join(f.workspaceDir, 'used.tex');
+    if (change === 'recorded dependency') {
+      // Workspace files are outside the project fingerprint and need the recorder check.
+      fs.writeFileSync(dependency, 'before');
+      recordInputs(f, ['main.tex', 'journal.cls', '_workspace/used.tex']);
+    }
+    if (change === 'incomplete manifest') recordInputs(f, []);
+    const first = await preview(f, { pagesPerSheet: 2 });
+    assert.equal(first.meta.overview.nextPage, 7);
+    assert.equal(await checkCompilationFreshness(f), change === 'incomplete manifest' ? 'unknown' : 'current');
+    const pdf = lines(f, 'pdfs')[0];
+    if (change === 'source') {
+      const main = path.join(f.projectDir, 'main.tex');
+      fs.writeFileSync(main, fs.readFileSync(main, 'utf8').replace('original', 'revised'));
+    }
+    if (change === 'owner') f.previewOwner = 'verifier-2';
+    if (change === 'recorded dependency') fs.writeFileSync(dependency, 'after');
+    const next = await preview(f, { overviewFrom: 7, pagesPerSheet: 2 });
+    assert.equal(next.meta.reused, false);
+    assert.equal(next.meta.overview.firstPage, 7);
+    assert.equal(lines(f, 'compiles').length, 2);
+    assert.notEqual(JSON.parse(lines(f, 'renders').at(-1)).pdf, pdf);
+  });
+}
 
 test('an earlier TeX pass still contributes workspace and external dependencies to non-cacheable proof', async () => {
   const { checkCompilationFreshness } = await import('../src/services/agent/tools.js');
@@ -535,13 +605,13 @@ for (const phase of ['before-gate', 'after-gate', 'unverifiable']) test('concurr
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       if (!count('read_file')) return call('read_file', { path: 'main.tex' });
       if (!count('edit_file')) return call('edit_file', { path: 'main.tex', search: 'original', replace: 'updated' });
-      if (!count('compile_and_preview')) return call('compile_and_preview', { pages: '1' });
+      if (!count('compile_and_preview')) return call('compile_and_preview', {});
       if ((phase === 'before-gate' || phase === 'unverifiable') && !changed) {
         changed = true; fs.writeFileSync(dependency, phase === 'unverifiable' ? '\\directlua{dynamic}' : 'after');
       }
       if (phase === 'before-gate' && count('compile_and_preview') < 2 && payload.messages.some(message =>
         message.role === 'user' && String(message.content).includes('【标准工作流程】')))
-        return call('compile_and_preview', { pages: '1' });
+        return call('compile_and_preview', {});
       res.end(sse({ delta: { content: '已完成修改，编译通过，请审核。' } }) + sse({ delta: {}, finish_reason: 'stop' }) + 'data: [DONE]\n\n');
     });
   });
@@ -686,7 +756,7 @@ test('cancellation during the final fingerprint still preserves the draft and em
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       if (!count('read_file')) return call('read_file', { path: 'main.tex' });
       if (!count('edit_file')) return call('edit_file', { path: 'main.tex', search: 'original', replace: 'updated' });
-      if (!count('compile_and_preview')) return call('compile_and_preview', { pages: '1' });
+      if (!count('compile_and_preview')) return call('compile_and_preview', {});
       res.end(sse({ delta: { content: '已完成修改，编译通过，请审核。' } }) + sse({ delta: {}, finish_reason: 'stop' }) + 'data: [DONE]\n\n');
     });
   });
@@ -695,7 +765,7 @@ test('cancellation during the final fingerprint still preserves the draft and em
   let finalGate = false, cancelled = false;
   fs.createReadStream = function(file, options) {
     const stream = originalStream.call(this, file, options);
-    if (finalGate && !cancelled && String(file).endsWith('/main.tex')) {
+    if (finalGate && !cancelled && path.basename(String(file)) === 'main.tex') {
       cancelled = true;
       stream.once('data', () => controller.abort(new DOMException('用户已停止执行', 'AbortError')));
     }

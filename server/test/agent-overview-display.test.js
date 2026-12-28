@@ -84,3 +84,38 @@ test('the digest distinguishes overview requests from page details and keeps leg
   assert.equal(fields(display)['已读取页面'], '4');
   assert.equal(fields(display)['图像精度'], '120 DPI');
 });
+
+test('column gap details reach both sheet and single-page cards without counting sparse pages twice', () => {
+  const gap = { page: 11, side: 'right', percent: 10 };
+  const sheet = { ...overview, sparsePages: [11], columnGaps: [gap] };
+  const show = compile => toolPresentation({ name, display: buildToolDisplay(name, {}, {}, { meta: { compile } }) });
+  const shown = show({ totalPages: 17, overview: sheet });
+  assert.equal(fields(shown)['疑似单栏底部留白'], '第 11 页右栏比左栏多留白约页高的 10%');
+  assert.equal(fields(shown)['疑似大留白页'], '11');
+  assert.match(shown.summary, /其中 1 页疑似有大面积留白/);
+  const detail = show({ totalPages: 17, pages: [8, 11], columnGaps: [{ page: 8, side: 'left', percent: 13 }, gap] });
+  assert.equal(fields(detail)['疑似单栏底部留白'], '第 8 页左栏比右栏多留白约页高的 13%\n第 11 页右栏比左栏多留白约页高的 10%');
+  assert.equal(fields(detail)['已读取页面'], '8、11');
+  const mixed = show({ overview: sheet, pages: [11], columnGaps: [{ ...gap, percent: 12 }] });
+  assert.equal(fields(mixed)['疑似单栏底部留白'], '第 11 页右栏比左栏多留白约页高的 12%');
+});
+
+test('no column gap field is inferred from sparse pages, missing images or invalid estimates', () => {
+  const gap = { page: 11, side: 'right', percent: 10 };
+  for (const compile of [
+    { overview }, { pages: [11], columnGaps: [] },
+    { overview: { ...overview, sheets: 0, columnGaps: [gap] } },
+    { overview: { ...overview, firstPage: 12, complete: false, columnGaps: [gap] } },
+    { pages: [3], droppedPages: [11], columnGaps: [gap] },
+    { pages: [11], columnGaps: [null, { ...gap, side: 'unknown' }, { ...gap, percent: 0 }, { ...gap, percent: 101 }] },
+  ]) assert.equal(fields(buildToolDisplay(name, {}, {}, { meta: { compile } }))['疑似单栏底部留白'], undefined);
+});
+
+test('a full batch of column gaps stays readable within the field limits', () => {
+  const sparsePages = Array.from({ length: 96 }, (_, i) => i + 1);
+  const compile = { totalPages: 96, overview: { firstPage: 1, lastPage: 96, complete: true, sheets: 3,
+    sparsePages, columnGaps: sparsePages.map(page => ({ page, side: 'right', percent: 10 })) } };
+  const shown = toolPresentation({ name, display: buildToolDisplay(name, {}, {}, { meta: { compile } }) });
+  const rows = shown.fields.filter(f => f.label === '疑似单栏底部留白').flatMap(f => f.value.split('\n'));
+  assert.deepEqual(rows, sparsePages.map(page => `第 ${page} 页右栏比左栏多留白约页高的 10%`));
+});

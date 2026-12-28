@@ -41,6 +41,7 @@
         v-show="store.activeFile && isTextFile && loadState !== 'loading' && loadState !== 'error'"
         :style="{ fontSize: store.editorFontSize + 'px' }"
         @wheel="onEditorWheel"
+        @click.capture="selectClickedReview"
       ></div>
       <div v-if="!store.activeFile" class="placeholder">
         <div class="placeholder-icon">📝</div>
@@ -97,7 +98,7 @@ import { useProjectContext } from '../../lib/projectContext.js';
 import { parseLatexOutline } from '../../lib/outline.js';
 import { reviewDecorationsExtension } from '../../lib/reviewDecorations.js';
 import { setDiffDeco, diffDecoField, reviewHunksFor, currentReviewRanges, searchHlField, setSearchHl, buildSearchHlDeco } from '../../lib/diffDecorations.js';
-import { getReviewDrafts, getReviewEditIndex, getReviewHunks, reviewDraftText, reviewEditing, reviewField, setReviewSnapshot, syncReviewFocus } from '../../lib/editableReview.js';
+import { clickedReviewHunk, getReviewDrafts, getReviewEditIndex, getReviewHunks, reviewDraftText, reviewEditing, reviewField, setReviewSnapshot, syncReviewFocus } from '../../lib/editableReview.js';
 
 const emit = defineEmits(['context-menu', 'save-compile', 'add-review']);
 const store = useEditorStore();
@@ -488,6 +489,21 @@ function finishLocalReview(entry) {
 function reviewViewActive(entry) {
   return viewActive && (projectContext?.active.value ?? true) && !document.hidden &&
     !entry.destroyed && entry.projectId === store.projectId && entry.path === store.activeFile;
+}
+
+function selectClickedReview(event) {
+  const dr = store.diffReview;
+  if (!dr || event.button !== 0 || dr.busy || dr.refreshing || store.reviewBusy || store.diffReviewSyncing) return;
+  const entry = views.get(dr.filePath);
+  if (!entry?.diffing || !reviewViewActive(entry) || entry.reviewRevision !== dr.revision) return;
+  const index = clickedReviewHunk(entry.view, event.target, dr.hunks);
+  if (index < 0 || !dr.hunks[index]) return;
+  // Keep the pointer's selection and scroll position. Only explicit
+  // navigation via the toolbar or overview should center the change.
+  dr.keepPos = true;
+  if (dr.hunkIdx === index) return;
+  dr.hunkIdx = index;
+  if (!entry.localReview) dr.signal++;
 }
 
 function cancelReviewRefresh(entry) {
@@ -1243,6 +1259,7 @@ onBeforeUnmount(() => {
   color: #8ee2b0;
 }
 .cm-host :deep(.cm-diff-del-widget) {
+  cursor: pointer;
   background: rgba(229, 83, 75, 0.10);
   border-left: 2px solid var(--danger);
   margin: 2px 0;

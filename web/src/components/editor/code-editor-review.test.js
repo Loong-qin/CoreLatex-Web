@@ -421,6 +421,73 @@ describe('editable signed reviews with live collaboration', () => {
     expect(el.querySelectorAll('.cm-line.cm-diff-add')).toHaveLength(3);
   });
 
+  it('switches between clicked words and shifted rows without publishing the draft to the room', async () => {
+    const base = 'head\nold\nmiddle\nsame old sentence\ntail\nend\n';
+    const current = 'head\nnew\nmiddle\nsame new sentence\ntail\ninsert A\ninsert B\nend\n';
+    const { s, view, ytext } = await mount({ room: current });
+    await open(s, { ...signed, base, current });
+    const rows = selector => [...view.contentDOM.querySelectorAll(selector)];
+    const { from, to } = view.state.doc.line(2);
+    view.dispatch({ changes: { from, to, insert: 'draft first\ndraft second' }, userEvent: 'input.paste' });
+    await flush();
+    expect(s.diffReview.hunkIdx).toBe(0);
+    rows('.cm-diff-del-mark')[0].click();
+    await flush();
+    expect(s.diffReview.hunkIdx).toBe(1);
+    const selection = view.state.selection;
+    expect(selection.main.head).toBe(view.state.doc.toString().indexOf('same new sentence'));
+    expectCurrentChange(['same old sentence'], ['same new sentence']);
+    rows('.cm-line.cm-diff-add').at(-1).click();
+    await flush();
+    expect(s.diffReview.hunkIdx).toBe(2);
+    expectCurrentChange([], ['insert A', 'insert B']);
+    rows('.cm-line').find(line => line.textContent === 'tail').click();
+    await flush();
+    expect(s.diffReview.hunkIdx).toBe(2);
+    rows('.cm-diff-add-mark')[0].click();
+    await flush();
+    expect(s.diffReview.hunkIdx).toBe(1);
+    rows('.cm-line.cm-diff-add')[1].click();
+    await flush();
+    expect(s.diffReview.hunkIdx).toBe(0);
+    expectCurrentChange(['old'], ['draft first', 'draft second']);
+    expect(view.state.selection.eq(selection)).toBe(true);
+    expect(ytext.toString()).toBe(current);
+    expect(api.post).not.toHaveBeenCalled();
+    api.post.mockResolvedValueOnce({ base: base.replace('old\n', 'draft first\ndraft second\n'),
+      current: view.state.doc.toString(), revision: 8, reviewProof: 'review-8', pending: true, changesets });
+    expect(await s.saveCurrentHunk()).toBe(true);
+    expect(api.post).toHaveBeenCalledWith('/api/projects/a/review/hunk', {
+      file: 'main.tex', action: 'accept', current, base, revision: 7, reviewProof: 'review-7',
+      baseFrom: 2, baseTo: 2, docFrom: 2, docTo: 2, editedText: 'draft first\ndraft second\n',
+    });
+    expect(ytext.toString()).toBe(current);
+  });
+
+  it.each([true, false])('selects identical deletion widgets by position, including at EOF (signed=%s)', async isSigned => {
+    const base = 'head\nremoved\nmiddle\nremoved\n';
+    const current = 'head\nmiddle\n';
+    const { s, view, ytext } = await mount({ room: current });
+    await open(s, { ...signed, base, current, reviewProof: isSigned ? 'review-7' : null });
+    expect(view.state.readOnly).toBe(true);
+    const widgets = () => [...view.contentDOM.querySelectorAll('.cm-diff-del-widget')];
+    for (const index of [1, 0, 1]) {
+      widgets()[index].querySelector('.cm-diff-del').click();
+      await flush();
+      expect(s.diffReview.hunkIdx).toBe(index);
+      expectCurrentChange(['removed']);
+      expect(widgets()[index].classList.contains('cm-diff-current')).toBe(true);
+    }
+    api.post.mockResolvedValueOnce({ base: 'head\nremoved\nmiddle\n', current, revision: 8,
+      reviewProof: isSigned ? 'review-8' : null, pending: true, changesets });
+    expect(await s.saveCurrentHunk()).toBe(true);
+    expect(api.post).toHaveBeenCalledOnce();
+    expect(api.post.mock.calls[0][1]).toMatchObject({ action: 'accept', current, revision: 7,
+      baseFrom: 4, baseTo: 4, docFrom: 3, docTo: 2 });
+    expect(api.post.mock.calls[0][1]).not.toHaveProperty('editedText');
+    expect(ytext.toString()).toBe(current);
+  });
+
   it('attaches a review that predates mounting the code editor and leaves deleted-only snapshots read-only', async () => {
     const { s, ytext, view } = await mount({ room: current, initialReview: signed });
     expect(el.querySelectorAll('.cm-line.cm-diff-add')).toHaveLength(2);

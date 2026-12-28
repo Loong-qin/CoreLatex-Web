@@ -9,7 +9,7 @@ const DEFAULT_ROLE_OBJECTIVES = {
   analyst: '分析本次任务的目标、修改范围、关键约束与风险，给出可执行建议。引用已读原文，复用已有证据。',
   researcher: '核对本次任务所需来源原文，区分事实、推断与未知，报告可核查的路径或来源链接。',
   reviewer: '仅核对本轮变更引入的确证事实错误与冲突，每项附变更定位与证据；无确证问题即 pass，不润色返工。',
-  verifier: '独立核验当前版本的编译结果，区分失败、受阻与通过。全文排版先看覆盖全部页码的拼图，仅对疑点查看单页。',
+  verifier: '独立核验当前版本的编译结果，区分失败、受阻与通过。改稿后除核对局部外，必须看完整份最终稿的布局拼图，检查其他页是否受影响。',
 };
 
 /**
@@ -104,7 +104,7 @@ export function createOrchestrator({ policy, requestRuntime, signal, onChange = 
   });
 
   const consumeFollowup = (gate) => {
-    if (gate.ready || gate.failed) return gate;
+    if (gate.ready || gate.failed || gate.layoutAdvanced) return gate;
     if (followups >= MAX_FOLLOWUPS) return { ...gate, failed: true, limitReached: true, code: 'FOLLOWUP_BUDGET_EXHAUSTED' };
     followups++;
     return gate;

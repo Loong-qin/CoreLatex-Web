@@ -23,17 +23,74 @@ function readTile(file, side, page) {
   if (!width || !height || width > side || height > side || pixels.length !== width * height)
     throw new Error('缩略图尺寸或数据异常');
 
-  // Ignore the outer margins and running heads/folios. This is a hint for
-  // closer inspection, never a layout verdict or permission to edit prose.
+  return { page, width, height, pixels, ...inspectWhitespace(pixels, width, height, page) };
+}
+
+// A full-width projection alone misses a short column. Compare the two
+// bottoms only when a persistent central gutter separates two bodies of
+// text. These are visual hints, never a verdict about natural section ends.
+export function inspectWhitespace(pixels, width, height, page) {
   let gap = 0, longest = 0;
   const x0 = Math.floor(width * 0.06), y0 = Math.floor(height * 0.1);
-  for (let y = y0; y < height - y0; y++) {
-    let ink = 0;
-    for (let x = x0; x < width - x0; x++) if (pixels[y * width + x] < 224) ink++;
-    gap = ink < Math.max(2, width * 0.012) ? gap + 1 : 0;
-    longest = Math.max(longest, gap);
+  const mid = Math.floor(width / 2), gutter = Math.max(1, Math.round(width * 0.006));
+  const left = [], right = [];
+  let shared = 0, separated = 0, bottom = 0;
+  for (let y = y0; y < height * 0.94; y++) {
+    let a = 0, b = 0, center = 0, runs = 0;
+    for (let x = x0; x < width - x0; x++) {
+      if (pixels[y * width + x] >= 224) continue;
+      if (x === x0 || pixels[y * width + x - 1] >= 224) runs++;
+      if (x < mid - gutter) a++;
+      else if (x >= mid + gutter) b++;
+      else center++;
+    }
+    const ink = a + b + center;
+    if (y < height - y0) {
+      gap = ink < Math.max(2, width * 0.012) ? gap + 1 : 0;
+      longest = Math.max(longest, gap);
+    }
+    if (ink >= width * 0.02 && y < height * 0.9) bottom = y;
+    // Discard horizontal rules. Require ink on both sides over many
+    // scanlines below any spanning title, abstract or table.
+    // Some templates draw two separate thin rules above the footer.
+    // Solid blocks spanning several rows are not such rules.
+    const denseRow = row => {
+      let n = 0;
+      for (let x = x0; x < width - x0; x++) if (pixels[row * width + x] < 224) n++;
+      return n > width * 0.72;
+    };
+    if (ink > width * 0.72 && (center || (y >= height * 0.87 && runs <= 4 &&
+        !denseRow(y - 1) && !denseRow(y + 2)))) {
+      if (y >= height * 0.87) break; // likely the rule above running footers
+      continue;
+    }
+    if (y < height * 0.32) continue;
+    const l = a >= width * 0.032, r = b >= width * 0.032;
+    if (l) left.push(y);
+    if (r) right.push(y);
+    if (l && r) {
+      shared++;
+      if (!center) separated++;
+    }
   }
-  return { page, width, height, pixels, sparse: longest >= height * 0.3 };
+  const sparse = longest >= height * 0.18 || bottom < height * 0.75;
+  if (width < 80 || height < 100 || shared < height * 0.05 || separated < shared * 0.68) return { sparse };
+  const lastBodyRow = rows => {
+    // Ignore isolated running footers and page numbers after a large gap.
+    // Each candidate must have another ink band 1.5–5% of a page above it.
+    for (let i = rows.length - 1; i > 0; i--) {
+      for (let j = i - 1; j >= 0 && rows[i] - rows[j] <= height * 0.05; j--) {
+        if (rows[i] - rows[j] >= height * 0.015) return rows[i];
+      }
+    }
+    return null;
+  };
+  const l = lastBodyRow(left), r = lastBodyRow(right);
+  if (l != null && r != null && Math.abs(l - r) >= height * 0.06) {
+    return { sparse: true, columnGap: { page, side: l < r ? 'left' : 'right',
+      percent: Math.round(100 * Math.abs(l - r) / height) } };
+  }
+  return { sparse };
 }
 
 // Fixed 3x5 digits keep physical PDF numbers outside the page, even when
@@ -96,10 +153,11 @@ async function assemble(tiles) {
   const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), pngChunk('IHDR', header),
     pngChunk('IDAT', await compress(scan)), pngChunk('IEND', Buffer.alloc(0))]);
   return { kind: 'overview', firstPage: tiles[0].page, lastPage: tiles.at(-1).page, columns, rows,
+    columnGaps: tiles.flatMap(t => t.columnGap ? [t.columnGap] : []),
     sparsePages: tiles.filter(t => t.sparse).map(t => t.page), mediaType: 'image/png', imageBase64: png.toString('base64') };
 }
 
-export async function renderSheet(pdfPath, first, last, signal) {
+async function renderTiles(pdfPath, first, last, signal) {
   const dir = path.dirname(pdfPath);
   const name = 'agent-sheet-' + randomUUID();
   const count = last - first + 1;
@@ -118,10 +176,25 @@ export async function renderSheet(pdfPath, first, last, signal) {
       if (!files.has(page)) throw new Error('缺少第 ' + page + ' 页的缩略图');
       tiles.push(readTile(path.join(dir, files.get(page)), side, page));
     }
-    return await assemble(tiles);
+    return tiles;
   } finally {
     for (const file of outputs()) fs.rmSync(path.join(dir, file), { force: true });
   }
+}
+
+export async function renderSheet(pdfPath, first, last, signal) {
+  return assemble(await renderTiles(pdfPath, first, last, signal));
+}
+
+export async function detailColumnGap(pdfPath, page, signal) {
+  const [tile] = await renderTiles(pdfPath, page, page, signal);
+  return tile.columnGap ?? null;
+}
+
+export function columnGapHint(gaps) {
+  return gaps.length ? '疑似单栏底部留白：' + gaps.map(({ page, side, percent }) =>
+    '第 ' + page + ' 页' + (side === 'right' ? '右' : '左') + '栏比另一栏提前约页高的 ' + percent + '% 结束'
+  ).join('；') + '。请逐栏核对末行、页脚分隔线及下一页衔接，未核清前不得称该页已排满。' : '';
 }
 
 export async function previewOverview({ pdfPath, totalPages, firstPage, pagesPerSheet, signal, pageImages, remember }) {
@@ -149,7 +222,7 @@ export async function previewOverview({ pdfPath, totalPages, firstPage, pagesPer
       break;
     }
     bytes += image.imageBase64.length;
-    images.push({ ...image, sparsePages: [...image.sparsePages] });
+    images.push({ ...image, sparsePages: [...image.sparsePages], columnGaps: structuredClone(image.columnGaps || []) });
     lastPage = last;
   }
   const complete = firstPage === 1 && lastPage === totalPages;
@@ -158,6 +231,7 @@ export async function previewOverview({ pdfPath, totalPages, firstPage, pagesPer
     ? '第 ' + nextPage + '–' + totalPages + ' 页尚未包含在本次拼图中。'
     : firstPage > 1 ? '本次拼图从第 ' + firstPage + ' 页开始，前面的页面须另有核验依据。' : '');
   const overview = { ...(images.length ? { firstPage, lastPage } : {}), complete, sheets: images.length,
+    columnGaps: images.flatMap(image => image.columnGaps),
     sparsePages: images.flatMap(image => image.sparsePages), notice, ...(nextPage ? { nextPage } : {}), ...(failure ? { failed: true } : {}) };
   return { images, renderedFromCache, overview };
 }
