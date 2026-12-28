@@ -18,14 +18,20 @@ export function pruneContextImages(messages, { byteBudget = Infinity, maxImages 
   });
   const latest = images[images.length - 1];
   if (!latest) return messages;
+  // Keep the newest overview as one bounded batch (≤3 sheets, ≤2 MiB).
+  // Dropping its first sheets silently would leave gaps in a layout review.
+  const overview = index => messages[index].role === 'toolResult' && messages[index].toolName === 'compile_and_preview' &&
+    messages[index].details?.compileEvidence?.overview?.sheets > 0;
+  const batch = overview(latest.messageIndex) && images.filter(i => i.messageIndex === latest.messageIndex);
+  const keepBatch = batch && batch.length <= 3 && batch.reduce((sum, i) => sum + i.size, 0) <= 2 * 1024 * 1024;
 
   const limit = Number.isFinite(maxImages) && maxImages > 0 ? Math.floor(maxImages) : Infinity;
   let keptCount = images.length;
   const omitted = new Map();
 
   for (const image of images) {
-    if (image === latest) continue;
-    const withinMessagePolicy = !latestMessageOnly || image.messageIndex === latest.messageIndex;
+    if (image === latest || keepBatch && image.messageIndex === latest.messageIndex) continue;
+    const withinMessagePolicy = image.messageIndex === latest.messageIndex || (!latestMessageOnly && !overview(image.messageIndex));
     const withinBudget = total <= byteBudget && keptCount <= limit;
     if (withinMessagePolicy && withinBudget) continue;
     if (!omitted.has(image.messageIndex)) omitted.set(image.messageIndex, new Set());

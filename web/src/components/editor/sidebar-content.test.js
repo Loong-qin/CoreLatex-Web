@@ -5,12 +5,12 @@ import FileTree from './FileTree.vue';
 import WorkspacePanel from './WorkspacePanel.vue';
 import SearchPanel from './SearchPanel.vue';
 import ReviewPanel from './ReviewPanel.vue';
-const state = vi.hoisted(() => ({ store: null, mounts: 0, api: { raw: vi.fn(), get: vi.fn() } }));
+const state = vi.hoisted(() => ({ store: null, mounts: 0, sendMessage: vi.fn(), api: { raw: vi.fn(), get: vi.fn(), post: vi.fn() } }));
 vi.mock('../../stores/editor.js', () => ({ useEditorStore: () => state.store }));
 vi.mock('../../stores/ui.js', () => ({ useUiStore: () => ({ error: vi.fn(), toast: vi.fn() }) }));
 vi.mock('../../api.js', () => ({ api: state.api, getToken: () => '', timeAgo: () => '' }));
 vi.mock('../../stores/auth.js', () => ({ useAuthStore: () => ({ user: null }) }));
-vi.mock('../../stores/agent.js', () => ({ useAgentStore: () => ({ streaming: false }) }));
+vi.mock('../../stores/agent.js', () => ({ useAgentStore: () => ({ streaming: false, sendMessage: state.sendMessage }) }));
 vi.mock('../../lib/editorRuntime.js', () => ({ editorRuntime: { view: null, jumpToLine: vi.fn() }, useEditorRuntime: () => ({ view: null, jumpToLine: vi.fn() }) }));
 let app, el, active;
 const file = (path) => ({ path, name: path.split('/').pop(), type: 'file', size: 20 });
@@ -97,6 +97,26 @@ describe('cached search', () => {
 
 
 describe('cached reviews', () => {
+  it('asks AI to revise only the cited manuscript text and leaves replies to the author', async () => {
+    state.store.reviews = [{ id: 7, status: 'open', filePath: 'main.tex', content: 'Please clarify this claim.' }];
+    state.sendMessage.mockResolvedValue();
+    await mount(ReviewPanel);
+    const reply = el.querySelector('.r-reply-input');
+    reply.value = 'My own response';
+    reply.dispatchEvent(new Event('input', { bubbles: true }));
+    el.querySelector('.mini.ai').click();
+    await flush();
+    expect(state.sendMessage).toHaveBeenCalledWith('test',
+      expect.stringMatching(/批注 #7.*仅修订 main\.tex 中该批注所指的稿件内容.*在对话中说明改动.*不要代拟批注回复/),
+      expect.objectContaining({ currentFile: 'main.tex', reviewId: 7 }));
+    expect(state.api.post).not.toHaveBeenCalled();
+    expect(reply.value).toBe('My own response');
+    el.querySelector('.r-reply-row button').click();
+    await flush();
+    expect(state.api.post).toHaveBeenCalledWith('/api/projects/test/reviews/7/replies', { content: 'My own response' });
+    expect(reply.value).toBe('');
+  });
+
   it('refreshes shared comments on return without discarding an unsent reply', async () => {
     state.store.reviews = [{ id: 1, status: 'open', filePath: 'main.tex', content: 'Please clarify this claim.' }];
     await mount(ReviewPanel); expect(state.store.loadReviews).toHaveBeenCalledTimes(1);

@@ -2,6 +2,7 @@ import path from 'node:path';
 import { nonBlockingReview, validateReviewerReport } from './reviewerPolicy.js';
 import { fileReviewKind } from './fileReview.js';
 import { LAYOUT_POLICY } from './manuscriptStyle.js';
+import { MANUSCRIPT_SCOPE, isManuscriptTask } from './manuscriptScope.js';
 import { randomUUID } from 'node:crypto';
 import { createTwoFilesPatch } from 'diff';
 import { runAgentLoopContinue } from '@mariozechner/pi-agent-core';
@@ -145,6 +146,7 @@ export async function runSpecialistAgent({ task, dependencies = [], revision, ct
   let evidenceFailure = false;
   const evidence = [];
   let compileAttempted = false, compileSucceeded = false, compileError = '', compileBlock = null, sourceRead = false;
+  let latestPreview = null;
   // An explicitly requested researcher on another route has the same evidence
   // requirement; changing the route name cannot bypass an already required check.
   const requiresSourceBody = task?.role === 'researcher';
@@ -280,6 +282,8 @@ export async function runSpecialistAgent({ task, dependencies = [], revision, ct
       fileBaselines: isEditor ? new Map([...editorSession.parentBuffer.map(file => [file.path, file.before]), ...editorSession.files.map(file => [file.path, file.disk])]) : undefined,
       onNoProgress: block => { failure = block.reason; },
       compilationCache: ctx.compilationCache,
+      vision: modelConfig.vision !== false, previewOwner: executionId,
+      manuscriptTask: ctx.manuscriptTask || (() => isManuscriptTask(userRequest)),
     };
     workerCtx = localCtx;
     if (isEditor) getEditorChanges = () => validateEditorChanges({ session: editorSession, taskId: editorTaskId, changesetBuffer: localCtx.changesetBuffer });
@@ -295,6 +299,7 @@ export async function runSpecialistAgent({ task, dependencies = [], revision, ct
     })));
     const system = '你是 CoreLatex 的独立协作子智能体，拥有独立上下文，只完成分配给你的这一项任务。\n\n' +
       '## 你的角色\n' + ROLE_INSTRUCTIONS[task.role] + '\n\n' +
+      MANUSCRIPT_SCOPE + '\n\n' +
       (['editor', 'analyst', 'verifier'].includes(task.role)
         ? LAYOUT_POLICY + '\n\n' + (stylePrompt ? stylePrompt + '\n\n' : '') : '') +
       '## 权限边界\n' +
@@ -351,6 +356,10 @@ export async function runSpecialistAgent({ task, dependencies = [], revision, ct
               ? '编译成功但页面预览受阻，尚未完成排版核验；请报告 blocked 并区分已通过的编译和未完成的预览。'
               : '编译在实际执行前受阻，不能报告已完成诊断或验证；请根据结构化阻塞信息报告 blocked。' };
           if (requireCompile && !compileAttempted) return { error: '缺少真实编译尝试的执行证据；请编译，或如实报告 blocked。' };
+          if (task.role === 'verifier' && candidate.verdict === 'pass') {
+            const gap = requestRuntime.layoutCoverage?.missing(latestPreview, userRequest + '\n' + task.task);
+            if (gap) return { error: gap + '无法补查时如实报告 blocked。' };
+          }
           if (requireCompile && !compileSucceeded && candidate.verdict === 'pass') {
             if (task.scenario !== 'diagnose') return { error: '当前编译未通过；修改/编译修复任务不能报告 pass。请报告 needs_changes 或 blocked。' };
             if (!/失败|未通过|错误|不可用|fail|error|unavailable/i.test(candidate.summary + candidate.findings.map(item => item.message).join('\n')))
@@ -557,6 +566,7 @@ export async function runSpecialistAgent({ task, dependencies = [], revision, ct
           // A quota/entry/engine failure is not a TeX diagnostic. Typed tool
           // evidence is independent of localized UI labels and exception text.
           compileAttempted = compileEvidence?.attempted === true;
+          latestPreview = compileEvidence;
           compileSucceeded = compileEvidence.status === 'succeeded' && compileEvidence.inputsCurrent !== false;
           compileBlock = compileEvidence.inputsCurrent === false
             ? { ...compileEvidence, code: compileEvidence.inputStatus === 'unverifiable' ? 'COMPILE_INPUT_UNVERIFIABLE' : 'COMPILE_INPUT_CHANGED',

@@ -50,8 +50,14 @@ fs.mkdirSync('.build',{recursive:true});
 if(source.includes('FAIL_COMPILATION')){fs.writeFileSync('.build/main.log','main.tex:1: Undefined control sequence.');process.exit(1);}
 fs.writeFileSync('.build/main.pdf','%PDF-1.4 fake');fs.writeFileSync('.build/main.log','Output written on main.pdf.');
 `);
-  binary('pdfinfo', "console.log('Pages: 1');");
-  binary('pdftoppm', "require('node:fs').writeFileSync(process.argv.at(-1)+'-1.jpg',Buffer.from([255,216,255,217]));");
+  binary('pdfinfo', "console.log('Pages: ' + (process.env.CORELATEX_TEST_LAYOUT_PAGES || '1'));");
+  binary('pdftoppm', String.raw`
+const fs = require('node:fs'), prefix = process.argv.at(-1);
+if (process.argv.includes('-gray')) {
+  const page = flag => Number(process.argv[process.argv.indexOf(flag) + 1]);
+  for (let i = page('-f'); i <= page('-l'); i++)
+    fs.writeFileSync(prefix + '-' + i + '.pgm', Buffer.concat([Buffer.from('P5\n24 32\n255\n'), Buffer.alloc(24 * 32, 50)]));
+} else fs.writeFileSync(prefix + '-1.jpg', Buffer.from([255,216,255,217]));`);
   dbModule = await import('../src/db.js'); db = dbModule.getDb();
   ({ runSpecialistAgent } = await import('../src/services/agent/specialistAgent.js'));
   ({ createParallelEditSession } = await import('../src/services/agent/parallelEdits.js'));
@@ -312,9 +318,30 @@ test('a verifier must really compile the frozen snapshot; successful preview doe
   const result = await f.run({ requireCompile: true });
   assert.equal(result.report.verdict, 'pass'); assert.equal(result.toolCount, 1); assert.equal(f.state.payloads.length, 3);
   const markers = fs.readFileSync(process.env.CORELATEX_SPECIALIST_MARKERS, 'utf8').trim().split('\n').map(JSON.parse);
-  assert.ok(markers.some(marker => marker.source === 'Verified staged source.' && marker.cwd.endsWith('/.preview')));
+  assert.ok(markers.some(marker => marker.source === 'Verified staged source.' && path.basename(marker.cwd) === '.preview'));
   assert.equal(fs.readFileSync(path.join(f.ctx.projectDir, 'main.tex'), 'utf8'), 'Original content.\n');
   assert.ok(f.state.events.some(event => event.name === 'compile_and_preview' && event.succeeded === true));
+});
+
+test('a verifier cannot pass a whole-document layout review after seeing only one page', async t => {
+  const { createCompilationCache } = await import('../src/services/agent/tools.js');
+  const cache = createCompilationCache();
+  process.env.CORELATEX_TEST_LAYOUT_PAGES = '9';
+  t.after(async () => { delete process.env.CORELATEX_TEST_LAYOUT_PAGES; await cache.cleanup(); });
+  const f = fixture({ role: 'verifier', scenario: 'compile', staged: [draft()], handler: (payload, n) => {
+    if (n === 1) return call('compile_and_preview', { pages: '1' });
+    if (n === 2) return submit(pass());
+    if (n === 3) {
+      assert.match(payload.messages.map(textOf).join('\n'), /overviewFrom:2/);
+      return call('compile_and_preview', { overviewFrom: 2, pagesPerSheet: 4 });
+    }
+    return submit(pass());
+  } });
+  f.ctx.compilationCache = cache;
+  const result = await f.run({ userRequest: '逐页检查全文布局。', requireCompile: true });
+  assert.equal(result.report.verdict, 'pass');
+  assert.equal(f.state.payloads.length, 4);
+  assert.equal(f.state.events.filter(e => e.name === 'compile_and_preview' && e.status === 'end').length, 2);
 });
 
 test('verifiers share their parent run compilation cache without recompiling an unchanged snapshot', async () => {

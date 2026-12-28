@@ -140,6 +140,7 @@ async function startTestApp() {
     baseUrl: `http://127.0.0.1:${server.address().port}`,
     async close() {
       await new Promise((r) => server.close(r));
+      resetDb(); // Windows keeps SQLite files locked while the connection is open.
       fs.rmSync(dir, { recursive: true, force: true });
     },
   };

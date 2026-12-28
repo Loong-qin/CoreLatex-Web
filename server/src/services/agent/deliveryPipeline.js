@@ -11,6 +11,7 @@ export const requestsReviewAction = (value) => REVIEW_ACTION.test(value) || REVI
 
 export function isReviewStatusQuestion(value) {
   const text = String(value ?? '').replace(/\n\n\[用户(?:选中的内容|上传了)[\s\S]*$/, '').trim();
+  if (/^(?:请帮我)?核对当前稿件对已有审稿意见与批注的落实情况，列出已落实项与待补项。?$/.test(text)) return true;
   const match = REVIEW_STATUS_QUESTION.exec(text);
   if (!match || !/(?:是否|是不是)|(?:[?？]|吗|没|没有)$/.test(match[1])) return false;
   const prefix = text.slice(0, match.index).trim();

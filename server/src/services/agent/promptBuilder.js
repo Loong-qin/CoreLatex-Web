@@ -3,6 +3,7 @@ import { projectDir } from '../../config.js';
 import { getDb } from '../../db.js';
 import { getActiveStylePresets } from '../stylePresets.js';
 import { activeStylePrompt, LAYOUT_POLICY } from './manuscriptStyle.js';
+import { MANUSCRIPT_SCOPE } from './manuscriptScope.js';
 import { skillPromptSection, skillRouteHint } from './skills.js';
 import { buildChineseAlignmentPrompt } from './chineseAlignment.js';
 import { WORKFLOW_GRAPH_PROMPT } from './workflowGraph.js';
@@ -105,6 +106,7 @@ export function buildSystemPrompt({
     '## 选中上下文\n' +
       '「[用户选中的内容] … [选中内容结束]」默认是当前请求的对象，前后正文用于理解上下文。' +
       '修改前读取选段的当前原文。请求提到「这段」但上下文无法定位时，不要猜测目标范围，' + askForInput + '。',
+    MANUSCRIPT_SCOPE,
     '## 学术构建\n' +
       '先用目标段及同节定稿校准语言、人称、术语、句长、引文位置和断言强度。续写承接前句，给后文留出衔接。用户指定的风格优先。' +
       '围绕论点组织段落，将结论对照数据、推导或真实来源。保留事实、数字和原有的证据限定，缺少实验材料时标出待补证据。' +
@@ -133,8 +135,8 @@ export function buildSystemPrompt({
       '删除正式文件必须经用户逐项或批量审核确认才会生效。工具成功后只说明已暂存删除提案、等待审核，不得声称文件已删除。',
     '## 项目记忆\n' +
       '支持跨会话共享的项目级结构化记忆（术语符号、投稿格式规范、审稿意见跟踪、写作约束与项目事实），并在注入列表中以 `[#id]` 标识。' +
-      '当作者明确约定重要术语、目标期刊或表格/插图等本项目专属规范、审稿核心要求或长期偏好时，应主动调用 save_project_memory 沉淀，不要写入一次性临时细节。' +
-      '随着项目演进，若发现已有 `[#id]` 记忆过时、被新决策替代、审稿意见已落实或与现稿冲突，应直接传入该 `id` 调用 save_project_memory 原地更新（支持同步修改标题、分类与内容），或在不再适用时用 action="delete" 清理，避免另建相似标题造成新旧并存；若需修改作者置顶条目，先向作者确认或在回复中明确说明。需要核查完整或未展开条目时调用 read_project_memory。',
+      '论文改稿和审稿核查中项目记忆只读。需要核查完整或未展开条目时调用 read_project_memory。' +
+      '单独管理记忆时，用 save_project_memory 保存作者明确约定的术语、期刊要求或长期偏好。更新已有条目时传入对应 `id` 原地更新，删除用 action="delete"。修改置顶条目前先向作者确认或在回复中明确说明。',
     '## 过程叙述\n' +
       '耗时任务开始或遇到会改变方向的新证据和阻碍时，简短说明判断与下一步。' +
       '进度可与下一组工具同轮输出，report_progress 用于确需单独通知的节点。直接解答和常规操作无需额外进度回合。' +

@@ -84,6 +84,20 @@ export function localizeMemoryDisplay(call, lookupSeq) {
   display.memoryNumbering = 'project';
 }
 
+function previewRange({ firstPage, lastPage }) {
+  if (!Number.isSafeInteger(firstPage) || !Number.isSafeInteger(lastPage) || firstPage < 1 || lastPage < firstPage) return '';
+  return firstPage === lastPage ? `第 ${firstPage} 页` : `第 ${firstPage}–${lastPage} 页`;
+}
+
+// A sheet has a caption, never a single page number. The viewer prefers page over label.
+export function toolImageDisplay(image, number) {
+  if (image.kind === 'overview') {
+    const range = previewRange(image);
+    return { kind: 'overview', label: range ? `拼图 · ${range}` : `拼图 ${number}` };
+  }
+  return image.page ? { page: image.page, label: `第 ${image.page} 页` } : { label: `图像 ${number}` };
+}
+
 export function buildToolDisplay(name, input = {}, output, { meta = {}, images = [], status = 'end' } = {}) {
   name = String(name ?? '');
   const fallbackTitle = `${name.startsWith('mcp__') ? '外部工具' : '其他工具'}（${name || '未命名'}）`;
@@ -127,6 +141,9 @@ export function buildToolDisplay(name, input = {}, output, { meta = {}, images =
       if (c.reused && status !== 'start' && status !== 'cancelled') d.summary = c.errors?.length
         ? '编译失败，复用本轮同版本诊断，未重新编译'
         : '预览失败，复用本轮同版本编译结果，未重新编译';
+      if (status !== 'start' && status !== 'cancelled' && c.overview?.notice && !d.notice?.includes(c.overview.notice)) {
+        text([d.notice, c.overview.notice].filter(Boolean).join('\n'), 'notice', 4000);
+      }
       field('编译引擎', c.engine); compileTiming(c);
       field('版本', c.previewMode ? '磁盘基线 + 本轮暂存修改（隔离预览）' : '项目正式版本');
       d.items = (c.errors || []).slice(0, 30).map(e => ({ label: sanitizeToolText(e.message || e, 2000), ...(e.file ? { path: sanitizeToolText(e.file, 500) } : {}), ...(e.line ? { detail: `第 ${e.line} 行` } : {}) }));
@@ -156,17 +173,33 @@ export function buildToolDisplay(name, input = {}, output, { meta = {}, images =
   switch (kind) {
     case 'compile': {
       const c = meta.compile || {};
-      const viewedPages = c.pages?.length || images.length;
-      d.summary = `${c.reused ? '复用本轮同版本编译结果，未重新编译' : '编译成功'}${viewedPages ? `，已读取 ${viewedPages} 页图像` : ''}`;
+      const overview = c.overview;
+      const singleImages = images.filter(i => i.kind !== 'overview');
+      const pages = c.pages ?? singleImages.map(i => i.page).filter(Boolean);
+      d.summary = c.reused ? '复用本轮同版本编译结果，未重新编译' : '编译成功';
+      if (overview) {
+        const range = overview.sheets > 0 ? previewRange(overview) : '';
+        d.summary += range ? `，${overview.sheets} 张拼图覆盖${overview.complete === true ? '全篇' : range}` : '，未返回拼图';
+        field('拼图范围', range);
+        if (range && overview.sparsePages?.length) {
+          d.summary += `，其中 ${overview.sparsePages.length} 页疑似有大面积留白`;
+          field('疑似大留白页', overview.sparsePages.join('、'));
+        }
+        if (pages.length) d.summary += `，返回 ${pages.length} 页高清图`;
+      } else {
+        const viewedPages = pages.length || singleImages.length;
+        if (viewedPages) d.summary += `，已读取 ${viewedPages} 页图像`;
+      }
       if (c.reused) field('页面来源', c.renderedFromCache ? '复用本轮页面快照' : '由本轮 PDF 快照重新渲染');
       field('文档页数', c.totalPages || undefined);
-      field('已读取页面', (c.pages || images.map((i) => i.page).filter(Boolean)).join('、'));
+      field(overview ? '高清单页' : '已读取页面', pages.join('、'));
       field('编译引擎', c.engine); compileTiming(c);
-      field('图像精度', c.dpi ? `${c.dpi} DPI` : undefined);
+      if (!overview || pages.length) field(overview ? '单页精度' : '图像精度', c.dpi ? `${c.dpi} DPI` : undefined);
       field('版本', c.previewMode === true ? '磁盘基线 + 本轮暂存修改（隔离预览）' : c.previewMode === false ? '项目正式版本' : undefined);
       field('警告', c.warnings?.length);
       if (c.warnings?.length) d.items = c.warnings.slice(0, 20).map((w) => ({ label: sanitizeToolText(w.message || w, 1000), ...(w.file ? { path: sanitizeToolText(w.file, 500) } : {}) }));
-      if (c.droppedPages?.length) d.notice = `第 ${c.droppedPages.join('、')} 页达到单次图像上限，未返回给智能体。`;
+      const dropped = c.droppedPages?.length ? `第 ${c.droppedPages.join('、')} 页${overview ? '高清图' : ''}达到单次图像上限，未返回给智能体。` : '';
+      text([overview?.notice, dropped].filter(Boolean).join('\n'), 'notice', 1200);
       if (!meta.compile) text(body);
       break;
     }

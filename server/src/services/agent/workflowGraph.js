@@ -68,7 +68,8 @@ export const WORKFLOW_GRAPH_PROMPT = '## 标准工作流程（始终启用）\n'
 // A per-run controller: it authorizes tool ordering and decides whether the
 // model may finalize. Snapshots are projections of these gates, not a separate
 // cosmetic progress tracker. No provider or orchestration dependency is needed.
-export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true, maxCorrections = 2 } = {}) {
+export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true, maxCorrections = 2, layoutCoverage, task } = {}) {
+  let latestPreview = null;
   let planned = false, contextRead = false, sourceRead = false, diagnosticReadOnly = false;
   let needsContext = false, needsSources = false, needsCompile = false, needsDiagnosis = false;
   const declaredSources = new Set(), workspaceSourcesRead = new Set();
@@ -257,6 +258,7 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
         const typed = compileEvidence && typeof compileEvidence === 'object' &&
           ['succeeded', 'failed', 'blocked', 'unavailable'].includes(compileEvidence.status) ? compileEvidence : null;
         const status = typed?.status || (succeeded ? 'succeeded' : 'failed');
+        latestPreview = typed;
         compileAttempted ||= typed ? typed.attempted === true : true;
         compileFailed = status === 'failed';
         if (status !== 'succeeded') compileStale = false;
@@ -318,7 +320,8 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
         publish();
         return { ready: false, failed: true, blocked: true, code: compileBlock.code, reason: compileBlock.reason, limitReached: false };
       }
-      const { reason, target } = workflowGate({ planned, needsContext, contextRead, needsSources, sourceRead: hasSourceBody(), allowWebAccess,
+      const layoutGap = compiledRevision === revision && layoutCoverage?.missing(latestPreview, task);
+      const { reason, target } = workflowGate({ planned, needsContext, contextRead, needsSources, sourceRead: hasSourceBody(), allowWebAccess, layoutGap,
         compileBlock, compileStale, requiresCompile, compileFailed, compiledRevision, revision, needsDiagnosis, compileAttempted });
       if (!reason) {
         for (const item of graph.nodes) {

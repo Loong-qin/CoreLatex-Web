@@ -9,7 +9,7 @@ const DEFAULT_ROLE_OBJECTIVES = {
   analyst: '分析本次任务的目标、修改范围、关键约束与风险，给出可执行建议。引用已读原文，复用已有证据。',
   researcher: '核对本次任务所需来源原文，区分事实、推断与未知，报告可核查的路径或来源链接。',
   reviewer: '仅核对本轮变更引入的确证事实错误与冲突，每项附变更定位与证据；无确证问题即 pass，不润色返工。',
-  verifier: '独立核验当前版本的编译结果，区分失败、受阻与通过。需要核对排版时查看相关 PDF 页面。',
+  verifier: '独立核验当前版本的编译结果，区分失败、受阻与通过。全文排版先看覆盖全部页码的拼图，仅对疑点查看单页。',
 };
 
 /**
@@ -85,6 +85,7 @@ export function createOrchestrator({ policy, requestRuntime, signal, onChange = 
   };
 
   const workflow = createWorkflowGraph({
+    layoutCoverage: requestRuntime.layoutCoverage, task,
     allowWebAccess: policy.allowWebAccess !== false,
     onChange: (graph) => {
       validation = graph;

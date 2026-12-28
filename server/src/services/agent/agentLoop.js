@@ -23,6 +23,7 @@ import { workspaceSourceMatches } from './workspaceCompile.js';
 import { getActiveStylePresets } from '../stylePresets.js';
 import { activeStylePrompt } from './manuscriptStyle.js';
 import { toolInvalidatesCompilation } from './workflowGraph.js';
+import { isManuscriptTask, manuscriptScopeError } from './manuscriptScope.js';
 import { createOrchestrator } from './orchestrator.js';
 import { collaborationPolicy } from './orchestrationPolicy.js';
 import { createOrchestrationRuntime, repairInputKey } from './orchestrationRuntime.js';
@@ -199,6 +200,8 @@ function buildCoordinatorTools({ ctx, state, orchestrator, collaboration, mcpToo
       run: async (input, toolSignal) => {
         try {
           ctx.assertDraftCurrent();
+          const scopeError = manuscriptScopeError('mcp__' + t.server + '__' + t.name, input || {}, ctx);
+          if (scopeError) return scopeError;
           return await callMcpTool(user.id, t.server, t.name, input, { signal: toolSignal, structured: true });
         } catch (err) {
           return { error: err.message || String(err) };
@@ -272,6 +275,7 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     currentFile,
     currentContent,
     compilationCache: createCompilationCache({ signal }),
+    vision: modelConfig.vision !== false,
     reads: new Map(),
     fileReads: new Map(),
     readEvidence: new Map(),
@@ -358,6 +362,7 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     db, chatId, messageId, runStartedAt, ctx, requestRuntime, redactor, emit, lastUserText, reviewStatusOnly,
   });
   ctx.onNoProgress = (gate) => state.requestHandoff(gate);
+  ctx.manuscriptTask = () => !!reviewThread || state.reviewStatusOnly || isManuscriptTask(state.collaborationUserRequest);
 
   if (compressed.modelChanged && compressed.compressed) {
     state.activity('新模型已完成历史上下文压缩，本轮使用该摘要继续。', 'context_compaction');

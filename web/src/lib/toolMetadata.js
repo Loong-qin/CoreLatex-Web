@@ -13,7 +13,7 @@ export const TOOL_METADATA = Object.freeze({
   get_document_context: { label: '获取文档上下文', desc: '获取用户当前打开的文件路径与内容', kind: 'context' },
   read_skill: { label: '读取技能', desc: '读取技能说明及其附属文件，了解具体操作方法', kind: 'skill' },
   run_skill_script: { label: '运行技能脚本', desc: '执行技能提供的脚本文件', kind: 'command' },
-  compile_and_preview: { label: '编译并预览', desc: '编译 LaTeX 并查看 PDF 页面图像，检查排版与错误', kind: 'compile' },
+  compile_and_preview: { label: '编译并预览', desc: '编译 LaTeX，通过 PDF 拼图查看整体排版，按需查看指定页高清图', kind: 'compile' },
   web_search: { label: '联网搜索', desc: '搜索公开网页、文档与学术资料', kind: 'search' },
   web_fetch: { label: '读取网页', desc: '获取指定网页的正文内容', kind: 'web' },
   ask_user: { label: '询问用户', desc: '就必要信息或选项提问，等待用户回答后继续任务', kind: 'question' },

@@ -6,8 +6,10 @@ import { requireProjectAccess } from '../../access.js';
 import { buildToolDisplay, safeToolDebug } from './toolDisplay.js';
 import { persistToolImages } from './artifacts.js';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { runProcess } from '../process.js';
+import { previewOverview } from './pdfOverview.js';
+import { manuscriptScopeError, letterScopeError } from './manuscriptScope.js';
 import { SKILLS_DIR, projectDir as configuredProjectDir } from '../../config.js';
 import { listRuntimeFonts, installFontFiles, installTexPackages } from '../runtimeResources.js';
 import { downloadFontFile } from '../fontDownloads.js';
@@ -371,10 +373,12 @@ export function getToolDefinitions() {
         script: str('脚本相对路径，例如 scripts/render.py'),
         args: str('可选：传给脚本的命令行参数'),
       }, ['skill', 'script'])),
-    fn('compile_and_preview', '用项目当前配置的编译引擎编译项目，并把生成的 PDF 渲染为页面图像返回（支持视觉的模型可直接查看排版效果）。用于排版检查：图表位置、留白、溢出、间距、字体与断行等。编译计入编译时长配额',
+    fn('compile_and_preview', '编译当前稿件。检查布局时默认按页序返回 PDF 拼图，每次最多 3 张，按提示续看至文末。仅对疑点指定 pages 看单页。相同输入可复用编译，实际编译计入时长配额。',
       obj({
-        pages: str('可选：要查看的页码，如 "3" 或 "2-4" 或 "1,3,5"；默认返回前 3 页'),
-        dpi: { type: 'integer', description: '可选：渲染精度 DPI，50-150（默认 100）。排大图/细间距用 120-150，常规检查用默认值即可；DPI 越高图像越大' },
+        pages: str('省略或 "all" 看拼图。仅精查时指定 "3"、"2-4" 或 "1,3,5"，一次最多 8 页。'),
+        pagesPerSheet: { type: 'integer', minimum: 2, maximum: 32, description: '每张拼图的最大页数。由你按文档长度和版面密度选择，常规 16，密集图表或双栏可用 6–12，长文粗看可用 24–32。无需询问用户。' },
+        overviewFrom: { type: 'integer', minimum: 1, description: '拼图起始物理页码，默认 1。续看时从未覆盖的第一页开始。' },
+        dpi: { type: 'integer', description: '仅用于单页细看，50–150，默认 100。' },
       })),
     fn('web_search', '联网搜索：查询互联网资料（LaTeX 语法与宏包文档、学术资料、报错解决方案等），返回标题/链接/摘要列表',
       obj({
@@ -405,6 +409,8 @@ export async function executeTool(name, input, ctx) {
   if (!fn) return { error: `未知工具：${name}` };
   try {
     ctx.signal?.throwIfAborted();
+    const scopeError = manuscriptScopeError(name, input || {}, ctx);
+    if (scopeError) return scopeError;
     return await fn(input || {}, ctx);
   } catch (err) {
     if (name === 'web_search' && err.searchDiagnostics && ctx.presentation) {
@@ -452,7 +458,11 @@ export function makePiTool({ name, description, parameters, run }, ctx) {
         if (name === 'compile_and_preview') {
           const evidence = meta.compileEvidence || out?.compileEvidence;
           if (evidence) {
-            if (evidence.status === 'succeeded') evidence.previewStatus = out?.error ? 'failed' : 'succeeded';
+            if (evidence.status === 'succeeded') {
+              evidence.previewStatus = out?.error || evidence.overview?.failed ? 'failed' : 'succeeded';
+              evidence.previewRanges = (out?.images || []).map(img => img.kind === 'overview'
+                ? [img.firstPage, img.lastPage] : [img.page, img.page]);
+            }
             if (evidence.inputsCurrent === false && out && typeof out === 'object') {
               const notice = evidence.inputStatus === 'unverifiable'
                 ? '编译后的输入无法重新核验，不能确认当前版本；草稿将保留待审。'
@@ -1049,6 +1059,8 @@ const TOOL_IMPLS = {
 
   delete_file(input, ctx) {
     const state = fileState(ctx, input.path, { forDeletion: true });
+    const scopeError = letterScopeError(state.effective);
+    if (scopeError) return scopeError;
     const { rel, draft, project, projectHash, projectBytes, encoding } = state;
     if (state.workspace) {
       if (draft) return { code: 'DRAFT_EDIT_PENDING', error: '此路径有待审草稿，不能直接删除。' };
@@ -1095,6 +1107,8 @@ const TOOL_IMPLS = {
     const { rel, abs } = resolveProjectPath(ctx, input.path);
     const content = String(input.content ?? '');
     const state = fileState(ctx, rel, { forWrite: true });
+    const scopeError = letterScopeError(state.effective);
+    if (scopeError) return scopeError;
     if (state.draft?.after === null) return deletionPending(rel);
     if (!content.isWellFormed() || content.includes('\0')) return { error: '写入内容必须为有效的 UTF-8 文本' };
     if (state.project !== null && !state.projectText) return textEncodingError(rel);
@@ -1168,6 +1182,8 @@ const TOOL_IMPLS = {
     const state = fileState(ctx, rel, { forWrite: true }), conflict = draftConflict(state);
     if (conflict) return conflict;
     if (state.draft?.after === null) return deletionPending(rel);
+    const scopeError = letterScopeError(state.effective);
+    if (scopeError) return scopeError;
     const search = String(input.search ?? '');
     if (state.project !== null && !state.projectText) return textEncodingError(rel);
     const replace = String(input.replace ?? '');
@@ -1231,11 +1247,17 @@ const TOOL_IMPLS = {
     const state = fileState(ctx, rel, { forWrite: true }), conflict = draftConflict(state);
     if (conflict) return conflict;
     if (state.draft?.after === null) return deletionPending(rel);
+    const existingLetter = letterScopeError(state.effective);
+    if (existingLetter) return existingLetter;
     if (!fs.existsSync(srcAbs) || !fs.statSync(srcAbs).isFile()) {
       return { error: `工作区文件不存在：${input.workspacePath}` };
     }
     const copied = fs.readFileSync(srcAbs);
     const sourceText = isTextFile(srcAbs) && isUtf8Text(copied);
+    if (sourceText) {
+      const scopeError = letterScopeError(copied.toString('utf8'));
+      if (scopeError) return scopeError;
+    }
     if (!isWorkspacePath(rel)) {
       const encoding = sourceText && !isReviewAssetPath(rel) ? 'utf8' : 'base64';
       const content = copied.toString(encoding);
@@ -1387,7 +1409,7 @@ const TOOL_IMPLS = {
               inputKey: key, diagnosticsKey: contentHash(JSON.stringify(errors.map(e => [e.file, e.line, e.message]))) },
             engine: result.engine || project.compile_engine || 'pdflatex', previewMode,
             error: ok ? null : (previewMode ? '预览编译失败（基于「磁盘基线 + 暂存修改」的隔离副本）。错误：\n' : '编译失败，无法预览。错误：\n') + truncate(errs || '（无错误详情）', 2000),
-            pageImages: new Map(), pageBytes: 0, totalPages: null };
+            pageImages: new Map(), pageBytes: 0, totalPages: null, snapshotId: randomUUID(), overviewOwners: new Set() };
         }
         signal?.throwIfAborted();
         const { pdfPath, engine: engineUsed, durationMs: originalDurationMs, warnings, previewMode } = entry;
@@ -1405,15 +1427,56 @@ const TOOL_IMPLS = {
         if (!totalPages) {
           try {
             const info = await runProcess('pdfinfo', [pdfPath], { signal, timeoutMs: 15_000 });
-            const m = String(info.stdout || '').match(/Pages:\s+(\d+)/);
-            if (m) totalPages = Number(m[1]);
+            const m = String(info.stdout || '').match(/^Pages:\s+(\d+)\s*$/m);
+            if (info.exitCode === 0 && m && Number.isSafeInteger(Number(m[1]))) totalPages = Number(m[1]);
             if (totalPages > 0) entry.totalPages = totalPages;
           } catch { signal?.throwIfAborted(); }
         }
 
-        const want = [];
         const spec = String(input.pages ?? '').trim();
-        if (spec) {
+        const overviewMode = !spec || spec.toLowerCase() === 'all';
+        const firstPage = input.overviewFrom ?? 1, pagesPerSheet = input.pagesPerSheet ?? 16;
+        if (!overviewMode && (input.overviewFrom != null || input.pagesPerSheet != null))
+          return { error: '单页细看只传 pages 和可选 dpi。拼图请省略 pages。' };
+        if (!Number.isSafeInteger(pagesPerSheet) || pagesPerSheet < 2 || pagesPerSheet > 32)
+          return { error: '每张拼图的页数必须是 2–32 的整数。' };
+        if (!Number.isSafeInteger(firstPage) || firstPage < 1 || (totalPages && firstPage > totalPages))
+          return { error: '拼图起始页超出范围，页码从 1 开始。' };
+        const head = previewMode
+          ? `预览编译成功（${originalDurationMs}ms，${totalPages ? '共 ' + totalPages + ' 页' : '页数未知'}，引擎 ${engineUsed}）。本次基于「磁盘基线 + 暂存修改」的隔离副本，未改变正式文件。${staged.some(file => file.after === null) ? '删除提案仍待人工审核。' : ''}`
+          : `编译成功（${originalDurationMs}ms，${totalPages ? '共 ' + totalPages + ' 页' : '页数未知'}，引擎 ${engineUsed}）。`;
+        const common = [head,
+          reused ? '复用本轮相同输入版本的编译结果，未重新编译；上述耗时为该版本首次编译耗时。' : '',
+          `警告 ${warnings.length} 条${warnings.length ? '：' + warnings.slice(0, 5).map(w => w.message).join('；') : ''}`,
+          ctx.vision === false ? '当前模型不支持图像输入，不能声称已目检排版。' : '',
+        ];
+        const evidence = ctx.presentation?.compileEvidence;
+        const owner = ctx.previewOwner || 'coordinator';
+        if (evidence) Object.assign(evidence, { totalPages, previewId: entry.snapshotId + ':' + owner,
+          vision: ctx.vision !== false, overviewStarted: entry.overviewOwners.has(owner) });
+        if (overviewMode && !totalPages)
+          return { error: '编译成功，但无法确定 PDF 总页数，未生成拼图。请检查 Poppler 的 pdfinfo。可指定 pages 细看，全文布局待核验。' };
+        if (overviewMode && totalPages > 1) {
+          const { images, overview, renderedFromCache } = await previewOverview({
+            pdfPath, totalPages, firstPage, pagesPerSheet, signal, pageImages: entry.pageImages,
+            remember: (key, value) => rememberPage(entry, key, value),
+          });
+          if (ctx.presentation) ctx.presentation.compile = { ...compileMeta, totalPages, pages: [], overview, renderedFromCache: reused && renderedFromCache };
+          if (images.length) entry.overviewOwners.add(owner);
+          if (evidence) Object.assign(evidence, { overview, overviewStarted: images.length > 0 });
+          if (!images.length) return { error: '编译成功，布局待核验。' + overview.notice };
+          const text = [...common,
+            '按从左到右、从上到下的顺序检查每页。页外数字为 PDF 物理页码。各图范围依次为 ' +
+              images.map(i => `第 ${i.firstPage}–${i.lastPage} 页（${i.columns} 列）`).join('、') + '。',
+            overview.notice,
+            overview.nextPage && ctx.vision !== false ? `看完本批再调用 compile_and_preview({overviewFrom:${overview.nextPage},pagesPerSheet:${pagesPerSheet}})。` : '',
+            overview.sparsePages.length ? '疑似大块留白页：' + overview.sparsePages.join('、') + '。需结合版面确认，注意自然收尾。' : '',
+            '逐页查图表独占、异常留白、错位和越界。有疑点再用 pages 查看目标页及相邻页。仅报告实际看到的范围，未覆盖页标为待核验。',
+          ].filter(Boolean).join('\n');
+          return { text, images };
+        }
+        const want = [];
+        if (!overviewMode) {
           for (const part of spec.split(/[,，]/)) {
             const m = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
             if (!m) return { error: `页码格式不合法：${part}（示例：3 或 2-4 或 1,3,5）` };
@@ -1422,7 +1485,7 @@ const TOOL_IMPLS = {
             const last = Math.min(Math.max(a, b), totalPages || Number.MAX_SAFE_INTEGER);
             for (let p = Math.min(a, b); p <= last && want.length < 8; p++) if (!want.includes(p)) want.push(p);
           }
-        } else want.push(1, 2, 3);
+        } else want.push(1);
         const pages = [...new Set(want)].filter(p => !totalPages || p <= totalPages).slice(0, 8);
         if (!pages.length) return { error: `页码超出范围（文档共 ${totalPages} 页）` };
 
@@ -1458,16 +1521,11 @@ const TOOL_IMPLS = {
           totalBytes += image.imageBase64.length; images.push({ ...image });
         }
         if (!images.length) return { error: 'PDF 渲染未产生图像' };
-        const head = previewMode
-          ? `预览编译成功（${originalDurationMs}ms，共 ${totalPages} 页，引擎 ${engineUsed}）。本次基于「磁盘基线 + 暂存修改」的隔离副本，未改变正式文件。${staged.some(file => file.after === null) ? '删除提案仍待人工审核。' : ''}`
-          : `编译成功（${originalDurationMs}ms，共 ${totalPages} 页，引擎 ${engineUsed}）。`;
-        const text = [head,
-          reused ? '复用本轮相同输入版本的编译结果，未重新编译；上述耗时为该版本首次编译耗时。' : '',
+        const text = [...common,
           reused && renderedFromCache ? '所选页面与精度相同，页面图像也复用本轮快照。' : '',
           `以下为第 ${images.map(i => i.page).join('、')} 页的渲染图像（按顺序对应，渲染精度 ${dpi} DPI）。`,
           droppedPages.length ? `注意：第 ${droppedPages.join('、')} 页因单次图像总量达上限未随本次返回，需要查看请降低 dpi 后分页调用。` : '',
-          `警告 ${warnings.length} 条${warnings.length ? '：' + warnings.slice(0, 5).map(w => w.message).join('；') : ''}`,
-          '请基于图像检查排版（页面元素位置、图表占位、留白、溢出、间距、字体、断行等）。若需要查看其他页，可再次调用并指定 pages 参数。',
+          totalPages === 1 ? '检查该页图表、留白、溢出和断行。' : '这是局部细看。全文布局检查请省略 pages 调用拼图，并核对至文末。',
         ].filter(Boolean).join('\n');
         if (ctx.presentation) ctx.presentation.compile = { ...compileMeta, totalPages, pages: images.map(i => i.page), dpi, droppedPages, renderedFromCache: reused && renderedFromCache };
         return { text, images };

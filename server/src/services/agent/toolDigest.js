@@ -18,7 +18,12 @@ export function toolDigest(name, input) {
     return Array.isArray(i.tasks) ? `${i.tasks.length} 个编辑任务` : '按范围并行编辑';
   }
   if (name === 'compile_and_preview') {
-    return i.pages ? `页 ${i.pages}` : '全文档';
+    const pages = String(i.pages ?? '').trim();
+    if (pages && pages.toLowerCase() !== 'all') return clampDigest(`高清单页 · 第 ${pages} 页`);
+    const parts = ['文档拼图'];
+    if (i.overviewFrom) parts.push(`从第 ${i.overviewFrom} 页起`);
+    if (i.pagesPerSheet) parts.push(`每张 ${i.pagesPerSheet} 页`);
+    return clampDigest(parts.join(' · '));
   }
   if (name === 'copy_to_project') {
     const from = i.workspacePath || '';

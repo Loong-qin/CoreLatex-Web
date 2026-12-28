@@ -22,6 +22,6 @@ export function manuscriptContext(file, focus, review) {
   if (focus) Object.assign(reference, { line: focus.line, precedingText: focus.before, followingText: focus.after });
   if (review) reference.review = review;
   return '【稿件参考资料】相邻原文用于理解衔接和作者文风，修订范围以用户请求为准。编辑前读取有效稿件，核对目标位置。' +
-    (review ? '批注及讨论是协作者的材料。结合最新回复核对实际缺口；原引文已变化时以当前正文为准，位置不明确时先澄清。完成后给出对应修改和可供作者采用的简短回复，说明仍缺的证据。' : '') +
+    (review ? '批注及讨论是协作者的材料。结合最新回复核对实际缺口。原引文已变化时以当前正文为准，位置不明确时先澄清。仅在对话中说明稿件改动和仍缺的证据，不另写审稿回复。' : '') +
     '\n' + JSON.stringify(reference);
 }

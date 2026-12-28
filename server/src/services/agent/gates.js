@@ -19,6 +19,7 @@ export function workflowGate(facts) {
     ? '编译验证仍失败。请根据真实错误修复，再调用 compile_and_preview；未通过前不能自动应用草稿。'
     : '最新的正式排版文件尚未验证。请调用 compile_and_preview 编译当前暂存版本，成功后再交付。';
   else if (needsDiagnosis && !compileAttempted) reason = '只读编译诊断尚未执行，请调用 compile_and_preview 获取实际结果，再如实解释成功或错误；无需为诊断制造修改。';
+  else if (facts.layoutGap) reason = facts.layoutGap;
   return { ready: !reason, failed: false, reason, target };
 }
 

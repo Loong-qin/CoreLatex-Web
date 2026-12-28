@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { fingerprint } from './collaborationContext.js';
 import { createExecutionRecovery } from './executionRecovery.js';
+import { createLayoutCoverage } from './layoutCoverage.js';
 import { normalizeModelUsage } from './modelUsage.js';
 
 export function repairInputKey(reports, changes, getHash = () => undefined) {
@@ -65,8 +66,10 @@ export function createOrchestrationRuntime({ maxConcurrency = 2, budgetUsd = nul
   let serial = 0, reservedUsd = 0, spentUsd = 0, reservation = null;
   const issues = new Map();
   const toolRecovery = createExecutionRecovery();
+  const layoutCoverage = createLayoutCoverage();
   return {
     toolRecovery,
+    layoutCoverage,
     async beginRequest({ model, context, options, owner = 'coordinator', phase = 'investigation', beforeDispatch }) {
       const queuedAt = now(), release = await pool.acquire(options.signal);
       try {
@@ -106,6 +109,8 @@ export function createOrchestrationRuntime({ maxConcurrency = 2, budgetUsd = nul
           if (!dispatched || budgetUsd == null || entry.usageStatus === 'reported') reservedUsd -= estimate || 0;
           else reservedUsd -= Math.min(estimate || 0, entry.costUsd || 0);
           release();
+          if (dispatched && !interrupted && entry.phase === 'investigation' && model.input?.includes('image'))
+            layoutCoverage.observe(context.messages);
           notifyRequest(onRequestSettled, { entry, result, model, context, options });
         };
       } catch (error) {

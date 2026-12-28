@@ -5,6 +5,7 @@ import { DATA_DIR } from '../../config.js';
 import { getDb } from '../../db.js';
 import { HttpError } from '../../util.js';
 import { assertStorageQuota } from '../../quotas.js';
+import { toolImageDisplay } from './toolDisplay.js';
 
 const ROOT = path.join(DATA_DIR, 'agent-artifacts');
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -65,7 +66,7 @@ export function persistToolImages(ctx, images) {
         db.prepare('INSERT INTO agent_artifacts(id,project_id,chat_id,user_id,mime_type,size_bytes,sha256) VALUES(?,?,?,?,?,?,?)')
           .run(id, ctx.project.id, chat.id, ctx.user.id, mimeType, bytes.length, createHash('sha256').update(bytes).digest('hex'));
       } catch (error) { fs.rmSync(file, { force: true }); throw error; }
-      saved.push({ id, url: `/api/projects/${project.public_id}/agent/artifacts/${id}`, label: img.page ? `第 ${img.page} 页` : `图像 ${saved.length + 1}`, ...(img.page ? { page: img.page } : {}), mimeType });
+      saved.push({ id, url: `/api/projects/${project.public_id}/agent/artifacts/${id}`, ...toolImageDisplay(img, saved.length + 1), mimeType });
     }
     return saved;
   } catch (error) { for (const { id } of saved) removeArtifact(db, id); throw error; }

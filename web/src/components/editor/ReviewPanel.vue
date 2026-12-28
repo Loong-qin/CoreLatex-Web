@@ -212,7 +212,7 @@ async function aiFixReview(r) {
     ui.error('智能体正在处理中，请等当前任务完成');
     return;
   }
-  const msg = `请结合批注 #${r.id} 的意见和讨论，仅修订 ${r.filePath} 中对应内容，并拟一条可供作者采用的回复。`;
+  const msg = `请结合批注 #${r.id} 的意见和讨论，仅修订 ${r.filePath} 中该批注所指的稿件内容，并在对话中说明改动。不要代拟批注回复。`;
   const view = editorRuntime.view;
   const anchored = view && editorRuntime.projectId === store.projectId && editorRuntime.filePath === r.filePath &&
     r.start >= 0 && r.end > r.start && r.end <= view.state.doc.length && view.state.sliceDoc(r.start, r.end) === r.quotedText;
