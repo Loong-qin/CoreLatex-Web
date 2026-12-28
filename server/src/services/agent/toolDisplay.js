@@ -66,6 +66,24 @@ function url(value) {
   } catch { return undefined; }
 }
 
+// 仅转换旧工具快照里的编号标签。正文、记忆内容、调试参数及原始数据库记录保持不变。
+export function localizeMemoryDisplay(call, lookupSeq) {
+  const display = call?.display;
+  if (display?.kind !== 'memory' || display.memoryNumbering === 'project') return;
+  function label(id) {
+    const seq = lookupSeq(Number(id));
+    return seq ? `#${seq}` : `（旧编号 #${id}）`;
+  }
+  if (call.name === 'save_project_memory' && typeof display.summary === 'string') {
+    display.summary = display.summary.replace(/^(已(?:保存|更新|删除)项目记忆) #(\d+)$/, (_, text, id) => `${text} ${label(id)}`);
+  } else if (call.name === 'read_project_memory' && Array.isArray(display.items)) {
+    for (const item of display.items) {
+      if (typeof item?.label === 'string') item.label = item.label.replace(/^#(\d+)(?=\s)/, (_, id) => label(id));
+    }
+  }
+  display.memoryNumbering = 'project';
+}
+
 export function buildToolDisplay(name, input = {}, output, { meta = {}, images = [], status = 'end' } = {}) {
   name = String(name ?? '');
   const fallbackTitle = `${name.startsWith('mcp__') ? '外部工具' : '其他工具'}（${name || '未命名'}）`;
@@ -256,6 +274,7 @@ export function buildToolDisplay(name, input = {}, output, { meta = {}, images =
     case 'question':
       d.summary = '已收到用户回答'; field('问题', input.question); text(out.answer ?? body); break;
     case 'memory': {
+      d.memoryNumbering = 'project';
       const mem = meta.memory || {};
       if (name === 'read_project_memory') {
         const items = Array.isArray(mem.items) ? mem.items : (Array.isArray(out.items) ? out.items : []);

@@ -69,15 +69,67 @@ describe('CoreAgent v2 前端组件与状态管理', () => {
     expect(emitted.some((e) => e.event === 'select' && e.payload === 2)).toBe(true);
   });
 
+  it('AgentSessionBar 显示项目内的会话编号，置顶和切换仍使用原始 ID', async () => {
+    const chats = [{ id: 35, seq: 2, pinned: true }, { id: 51, seq: 4 }];
+    const { el, emitted } = mountComp(AgentSessionBar, { chats, activeChatId: '35' });
+    expect(el.querySelector('.session-title').textContent).toBe('会话 #2');
+    el.querySelector('.session-trigger').click();
+    await nextTick();
+    expect([...el.querySelectorAll('.session-item-name')].map(node => node.textContent)).toEqual(['对话 #2', '对话 #4']);
+    el.querySelector('[aria-label="取消置顶"]').click();
+    el.querySelectorAll('.session-item-main')[1].click();
+    expect(emitted).toContainEqual({ event: 'pin', payload: 35 });
+    expect(emitted).toContainEqual({ event: 'select', payload: 51 });
+  });
+
+  it('旧版服务的无标题会话按创建顺序编号，置顶和搜索不会重排编号', async () => {
+    const chats = [{ id: 51, pinned: true }, { id: 35 }, { id: 12, title: '审稿意见' }, { id: 48 }];
+    const { el } = mountComp(AgentSessionBar, { chats, activeChatId: 35 });
+    expect(el.querySelector('.session-title').textContent).toBe('会话 #2');
+    el.querySelector('.session-trigger').click();
+    await nextTick();
+    const names = () => [...el.querySelectorAll('.session-item-name')].map(node => node.textContent);
+    expect(names()).toEqual(['对话 #4', '对话 #2', '审稿意见', '对话 #3']);
+    const search = el.querySelector('.session-search');
+    search.value = '#2';
+    search.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(names()).toEqual(['对话 #2']);
+  });
+
+  it('单个未命名会话保留默认对话标题', () => {
+    const { el } = mountComp(AgentSessionBar, { chats: [{ id: 35, seq: 2 }], activeChatId: 35 });
+    expect(el.querySelector('.session-title').textContent).toBe('默认对话');
+  });
+
+  it('置顶和重命名后保留会话摘要中的项目内编号', async () => {
+    setActivePinia(createPinia());
+    const store = useAgentStore();
+    store.setProject('proj-1');
+    store.activeChatId = 35;
+    const chat = { id: 35, seq: 2, title: '', pinned: false };
+    store.chats = [chat];
+    const patch = vi.spyOn(apiModule.api, 'patch').mockImplementation(async (_url, changes) => {
+      const updated = { ...store.chats[0], ...changes };
+      return { chat: updated, chats: [updated] };
+    });
+    await store.togglePinChat(35);
+    expect(patch).toHaveBeenCalledWith('/api/projects/proj-1/chats/35', { pinned: true });
+    expect(store.activeChatMeta.seq).toBe(2);
+    await store.renameChat(35, '主稿');
+    expect(patch).toHaveBeenCalledWith('/api/projects/proj-1/chats/35', { title: '主稿' });
+    expect(store.activeChatMeta).toMatchObject({ id: 35, seq: 2, pinned: true, title: '主稿' });
+    expect(store.chats[0].seq).toBe(2);
+  });
+
   it('AgentMemoryDrawer 支持按分类过滤、新增记忆与展示作者/智能体来源标记', async () => {
     const memories = [
-      { id: 1, category: 'terminology', categoryLabel: '术语符号', title: '符号 θ', content: '表示模型参数', source: 'user', pinned: true },
-      { id: 2, category: 'style', categoryLabel: '格式规范', title: 'IEEE 双栏', content: '图表标题使用 Sentence case', source: 'agent', pinned: false },
+      { id: 14, seq: 1, category: 'terminology', categoryLabel: '术语符号', title: '符号 θ', content: '表示模型参数', source: 'user', pinned: true },
+      { id: 23, seq: 2, category: 'style', categoryLabel: '格式规范', title: 'IEEE 双栏', content: '图表标题使用 Sentence case', source: 'agent', pinned: false },
     ];
     const { el, emitted } = mountComp(AgentMemoryDrawer, { open: true, memories });
     expect(el.querySelectorAll('.memory-card').length).toBe(2);
-    expect(el.textContent).toContain('#1');
-    expect(el.textContent).toContain('#2');
+    expect([...el.querySelectorAll('.memory-id-badge')].map(b => b.textContent)).toEqual(['#1', '#2']);
     expect(el.textContent).toContain('CoreAgent');
 
     // 按分类过滤
@@ -86,6 +138,9 @@ describe('CoreAgent v2 前端组件与状态管理', () => {
     await nextTick();
     expect(el.querySelectorAll('.memory-card').length).toBe(1);
     expect(el.textContent).toContain('IEEE 双栏');
+    expect(el.querySelector('.memory-id-badge').textContent).toBe('#2');
+    el.querySelector('[title="置顶记忆"]').click();
+    expect(emitted).toContainEqual({ event: 'update', payload: { id: 23, patch: { pinned: true } } });
 
     // 打开新增表单并提交
     el.querySelector('.memory-add-btn').click();

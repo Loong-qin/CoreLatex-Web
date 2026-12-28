@@ -1,10 +1,11 @@
 <script setup>
 import { INPUT_TOKEN_METRICS, OUTPUT_TOKEN_METRIC } from '../lib/aiUsage.js';
-import { formatTokens } from '../lib/projectUtils.js';
+import UsageCount from './UsageCount.vue';
 
 defineProps({
   usage: { type: Object, required: true },
   variant: { type: String, default: 'list' },
+  compact: Boolean,
   showCacheDetails: { type: Boolean, default: true },
 });
 </script>
@@ -13,19 +14,19 @@ defineProps({
   <dl class="token-breakdown" :class="{ 'token-breakdown--overview': variant === 'overview' }">
     <div class="token-metric token-input">
       <dt>输入 Token</dt>
-      <dd>{{ formatTokens(usage.inputTokens) }}</dd>
+      <dd><UsageCount :value="usage.inputTokens" :compact="compact" /></dd>
       <dd v-if="showCacheDetails" class="token-children">
         <dl aria-label="输入 Token 明细">
           <div v-for="metric in INPUT_TOKEN_METRICS" :key="metric.key" class="token-metric">
             <dt><span class="token-dot" :style="{ backgroundColor: metric.color }" aria-hidden="true" />{{ metric.label }}</dt>
-            <dd>{{ formatTokens(usage[metric.key]) }}</dd>
+            <dd><UsageCount :value="usage[metric.key]" :compact="compact" /></dd>
           </div>
         </dl>
       </dd>
     </div>
     <div class="token-metric">
       <dt><span class="token-dot" :style="{ backgroundColor: OUTPUT_TOKEN_METRIC.color }" aria-hidden="true" />{{ OUTPUT_TOKEN_METRIC.label }} Token</dt>
-      <dd>{{ formatTokens(usage.outputTokens) }}</dd>
+      <dd><UsageCount :value="usage.outputTokens" :compact="compact" /></dd>
     </div>
   </dl>
 </template>

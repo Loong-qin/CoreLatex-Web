@@ -212,7 +212,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown));
       <ul v-else class="memory-list">
         <li v-for="item in filteredMemories" :key="item.id" class="memory-card" :class="{ pinned: item.pinned }">
           <div class="memory-card-head">
-            <span class="memory-id-badge">#{{ item.id }}</span>
+            <span class="memory-id-badge">#{{ item.seq ?? item.id }}</span>
             <span class="memory-cat-badge">{{ item.categoryLabel || categoryLabel(item.category) }}</span>
             <span class="memory-src-badge" :class="item.source">{{ item.source === 'agent' ? 'CoreAgent' : '作者' }}</span>
             <div v-if="!readOnly" class="memory-card-actions">

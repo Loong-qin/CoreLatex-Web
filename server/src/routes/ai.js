@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { getArtifactForUser } from '../services/agent/artifacts.js';
 import { readChatRunHistory, messageRunMetadata } from '../services/agent/chatRunHistory.js';
+import { localizeMemoryDisplay } from '../services/agent/toolDisplay.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { normalizeFocus, selectionFocus } from '../services/agent/manuscriptContext.js';
 import { flushProjectRooms } from '../collab.js';
@@ -84,13 +85,26 @@ const uploadSkillFiles = multerUpload({ limits: { fileSize: 20 * 1024 * 1024, fi
 
 // ---------- 会话管理（支持单项目多会话，不传 chatId 时默认使用最近活跃会话保持完全向后兼容） ----------
 
-function shapeMessages(rows) {
+function shapeMessages(rows, db, projectId) {
+  let memoryNumbers;
+  function lookupSeq(id) {
+    memoryNumbers ??= new Map(db.prepare('SELECT id, seq FROM project_memories WHERE project_id = ?')
+      .all(projectId).map(m => [m.id, m.seq]));
+    return memoryNumbers.get(id);
+  }
+  function parseCalls(json) {
+    const entries = JSON.parse(json || '[]');
+    if (Array.isArray(entries)) {
+      for (const entry of entries) localizeMemoryDisplay(entry, lookupSeq);
+    }
+    return entries;
+  }
   return rows.map((r) => ({
     id: r.id,
     role: r.role,
     content: r.content,
-    toolCalls: JSON.parse(r.tool_calls || '[]'),
-    steps: JSON.parse(r.steps || '[]'),
+    toolCalls: parseCalls(r.tool_calls),
+    steps: parseCalls(r.steps),
     createdAt: r.created_at,
     durationMs: r.duration_ms || 0,
     ...messageRunMetadata(r),
@@ -276,7 +290,7 @@ router.get('/:id/chat', asyncHandler(async (req, res) => {
     chats,
     hasSummary: Boolean(chat.summary),
     memoryCount: countProjectMemories(db, project.id),
-    messages: shapeMessages(rows),
+    messages: shapeMessages(rows, db, project.id),
     contextUsage,
   });
 }));

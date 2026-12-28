@@ -488,6 +488,35 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_active_chat ON agent_runs(chat_
     d.exec("ALTER TABLE chats ADD COLUMN title_source TEXT NOT NULL DEFAULT ''");
   }
   d.exec('CREATE INDEX IF NOT EXISTS idx_chats_project_user ON chats(project_id, user_id, pinned DESC, updated_at DESC, id DESC)');
+  // 会话列表按项目和用户隔离。显示序号独立于消息、运行记录和路由引用的全局 chatId。
+  d.transaction(() => {
+    if (d.prepare('PRAGMA table_info(chats)').all().some(c => c.name === 'seq')) return;
+    d.exec(`
+      ALTER TABLE chats ADD COLUMN seq INTEGER NOT NULL DEFAULT 0;
+      WITH numbered AS (
+        SELECT id, ROW_NUMBER() OVER (PARTITION BY project_id, user_id ORDER BY id) AS n FROM chats
+      )
+      UPDATE chats SET seq = numbered.n FROM numbered WHERE chats.id = numbered.id;
+      CREATE UNIQUE INDEX idx_chats_project_user_seq ON chats(project_id, user_id, seq);
+
+      CREATE TABLE chat_sequences (
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        last_seq INTEGER NOT NULL,
+        PRIMARY KEY (project_id, user_id)
+      );
+      INSERT INTO chat_sequences (project_id, user_id, last_seq)
+        SELECT c.project_id, c.user_id, MAX(c.seq) FROM chats c
+        JOIN projects p ON p.id = c.project_id JOIN users u ON u.id = c.user_id
+        GROUP BY c.project_id, c.user_id;
+      CREATE TRIGGER chat_assign_seq AFTER INSERT ON chats BEGIN
+        INSERT INTO chat_sequences (project_id, user_id, last_seq) VALUES (NEW.project_id, NEW.user_id, 1)
+          ON CONFLICT(project_id, user_id) DO UPDATE SET last_seq = last_seq + 1;
+        UPDATE chats SET seq = (SELECT last_seq FROM chat_sequences
+          WHERE project_id = NEW.project_id AND user_id = NEW.user_id) WHERE id = NEW.id;
+      END;
+    `);
+  }).immediate();
   // 项目级结构化长期记忆（跨会话共享术语、投稿格式、审稿意见跟踪与写作约束）
   d.exec(`
 CREATE TABLE IF NOT EXISTS project_memories (
@@ -505,6 +534,28 @@ CREATE TABLE IF NOT EXISTS project_memories (
 );
 CREATE INDEX IF NOT EXISTS idx_project_memories_project ON project_memories(project_id, pinned DESC, updated_at DESC, id DESC);
 `);
+  // 保留 REST 使用的全局 id。项目内编号按原始写入顺序回填，置顶、改名或删除都不改变其他编号。
+  d.transaction(() => {
+    if (d.prepare('PRAGMA table_info(project_memories)').all().some(c => c.name === 'seq')) return;
+    d.exec(`
+      ALTER TABLE project_memories ADD COLUMN seq INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE projects ADD COLUMN memory_seq INTEGER NOT NULL DEFAULT 0;
+      WITH numbered AS (
+        SELECT id, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY id) AS n FROM project_memories
+      )
+      UPDATE project_memories SET seq = numbered.n FROM numbered WHERE project_memories.id = numbered.id;
+      CREATE UNIQUE INDEX idx_project_memories_seq ON project_memories(project_id, seq);
+      UPDATE projects SET memory_seq = (SELECT MAX(seq) FROM project_memories WHERE project_id = projects.id)
+        WHERE id IN (SELECT project_id FROM project_memories);
+
+      -- 与插入同一事务内分配编号。即使删除最后一条，旧编号也不会指向新记忆。
+      CREATE TRIGGER project_memory_assign_seq AFTER INSERT ON project_memories BEGIN
+        UPDATE projects SET memory_seq = memory_seq + 1 WHERE id = NEW.project_id;
+        UPDATE project_memories SET seq = (SELECT memory_seq FROM projects WHERE id = NEW.project_id)
+          WHERE id = NEW.id;
+      END;
+    `);
+  }).immediate();
   // 轻量迁移：versions 补 seq 列——版本号按项目独立编号（界面展示 v<seq>）。
   // 全局自增 id 会让新项目从 v56 这类数字起步，观感像接续了别的项目的版本历史。
   // seq 在创建时按项目内 MAX(seq)+1 分配；存量数据按项目内 id 顺序回填

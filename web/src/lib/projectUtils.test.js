@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatTokens } from './projectUtils.js';
+import { formatCompactCount, formatTokens } from './projectUtils.js';
 
 
 describe('formatTokens（用量可视化 token 格式化）', () => {
@@ -19,5 +19,15 @@ describe('formatTokens（用量可视化 token 格式化）', () => {
   it('负值和空值显示为零', () => {
     expect(formatTokens(-5)).toBe('0');
     expect(formatTokens(undefined)).toBe('0');
+  });
+});
+
+describe('formatCompactCount（侧栏用量计数）', () => {
+  it.each([
+    [0, '0'], [999, '999'], [1_000, '1K'], [7_152, '7.15K'],
+    [999_999, '1M'], [1_000_000, '1M'], [517_850_061, '517.85M'],
+    [999_999_999, '1B'], ['1250000000', '1.25B'],
+  ])('将 %s 显示为 %s', (value, expected) => {
+    expect(formatCompactCount(value)).toBe(expected);
   });
 });

@@ -101,19 +101,32 @@ describe('progressive project listing', () => {
     expect(el.querySelector('.proj-card-meta').textContent).toContain('10 B');
   });
 
-  it('shows exact AI token totals, input, output and requests in the sidebar', async () => {
-    state.auth.usage = { projectCount: 0, projectQuota: 2, storageUsed: 0, storageQuota: 1024,
-      compileSecondsUsed: 0, compileSecondsQuota: -1, ai: { totalTokens: 60_203_584,
+  it('abbreviates sidebar counts and keeps exact values on hover', async () => {
+    state.auth.usage = { projectCount: 1_234, projectQuota: 2_000, storageUsed: 1024, storageQuota: 2048,
+      compileSecondsUsed: 1200, compileSecondsQuota: -1, ai: { totalTokens: 60_203_584,
         inputTokens: 60_000_000, cacheReadTokens: 40_000_000, uncachedInputTokens: 20_000_000,
-        outputTokens: 203_584, requests: 2 } };
+        outputTokens: 203_584, requests: 7_152 } };
     state.get.mockResolvedValue({ projects: [] });
     await mount();
 
     const usage = el.querySelector('.usage-card');
-    expect(usage.querySelector('.usage-ai-total').textContent).toContain('总 Token 60,203,584');
-    expect(usage.querySelector('.token-input > dd').textContent).toBe('60,000,000');
+    expect(usage.querySelector('.usage-row .muted').textContent).toBe('1.23K / 2K');
+    expect(usage.textContent).toContain('1024 B / 2048 B');
+    expect(usage.textContent).toContain('1200 s');
+    expect(usage.querySelector('.usage-ai-total').textContent).toContain('总 Token 60.2M');
+    expect(usage.querySelector('.token-input > dd').textContent).toBe('60M');
     expect(usage.textContent).not.toContain('缓存');
-    expect(usage.querySelector('.token-input + .token-metric dd').textContent).toBe('203,584');
+    expect(usage.querySelector('.token-input + .token-metric dd').textContent).toBe('203.58K');
+    expect(usage.textContent).toContain('请求 7.15K 次');
+    expect([...usage.querySelectorAll('[title]')].map(node => node.title)).toEqual([
+      '1,234', '2,000', '60,203,584', '60,000,000', '203,584', '7,152',
+    ]);
+
+    Object.assign(state.auth.usage, { projectCount: 14, projectQuota: -1 });
+    state.auth.usage.ai.requests = 2;
+    await nextTick();
+    expect(usage.querySelector('.usage-row .muted').textContent).toBe('14 / 不限');
     expect(usage.textContent).toContain('请求 2 次');
+    expect(usage.querySelector('.ai-line [title]')).toBeNull();
   });
 });

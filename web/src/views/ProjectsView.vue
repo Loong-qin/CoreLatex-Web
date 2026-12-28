@@ -7,10 +7,11 @@ import { setCollabUser } from '../lib/collabClient.js';
 import { useUiStore } from '../stores/ui.js';
 import { useContentWidth } from '../lib/useContentWidth.js';
 import { projectPath, navigateProjectLink } from '../lib/projectNavigation.js';
-import { PROJECT_VIEWS, viewQuery, usagePercent, projectActions, formatTokens } from '../lib/projectUtils.js';
+import { PROJECT_VIEWS, viewQuery, usagePercent, projectActions } from '../lib/projectUtils.js';
 import { Setting, DataBoard, SwitchButton, Document, User, Clock, MoreFilled, Search, Plus, TopRight, FolderOpened, Share, Box, Delete, TrendCharts, Timer, MagicStick } from '@element-plus/icons-vue';
 import BrandMark from '../components/BrandMark.vue';
 import TokenUsageBreakdown from '../components/TokenUsageBreakdown.vue';
+import UsageCount from '../components/UsageCount.vue';
 const StatsPanel = defineAsyncComponent(() => import('../components/StatsPanel.vue'));
 const SettingsView = defineAsyncComponent(() => import('./SettingsView.vue'));
 const AdminView = defineAsyncComponent(() => import('./AdminView.vue'));
@@ -429,7 +430,9 @@ function logout() {
         <div class="usage-title"><el-icon aria-hidden="true"><TrendCharts /></el-icon>用量数据</div>
         <div class="usage-row">
           <span><el-icon aria-hidden="true"><Document /></el-icon>项目数</span>
-          <span class="muted">{{ auth.usage.projectCount }} / {{ auth.usage.projectQuota < 0 ? '不限' : auth.usage.projectQuota }}</span>
+          <span class="muted">
+            <UsageCount :value="auth.usage.projectCount" /> / <template v-if="auth.usage.projectQuota < 0">不限</template><UsageCount v-else :value="auth.usage.projectQuota" />
+          </span>
         </div>
         <div class="usage-row">
           <span><el-icon aria-hidden="true"><Box /></el-icon>空间</span>
@@ -460,11 +463,14 @@ function logout() {
           <el-divider class="usage-divider" />
           <div class="usage-row usage-ai-total">
             <span><el-icon aria-hidden="true"><MagicStick /></el-icon>AI 使用</span>
-            <span class="muted">总 Token <strong>{{ formatTokens(auth.usage.ai.totalTokens) }}</strong></span>
+            <span class="muted">总 Token <strong><UsageCount :value="auth.usage.ai.totalTokens" /></strong></span>
           </div>
           <div class="usage-ai-lines">
-            <TokenUsageBreakdown :usage="auth.usage.ai" :show-cache-details="false" aria-label="AI Token 明细" />
-            <div class="ai-line muted"><span class="ai-dot" style="background: var(--warn)" aria-hidden="true"></span>请求 {{ auth.usage.ai.requests }} 次</div>
+            <TokenUsageBreakdown :usage="auth.usage.ai" compact :show-cache-details="false" aria-label="AI Token 明细" />
+            <div class="ai-line muted">
+              <span class="ai-dot" style="background: var(--warn)" aria-hidden="true"></span>
+              <span>请求 <UsageCount :value="auth.usage.ai.requests" /> 次</span>
+            </div>
           </div>
         </template>
       </el-card>

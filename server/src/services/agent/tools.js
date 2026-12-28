@@ -27,7 +27,7 @@ import { EDIT_TOOLS } from './editTools.js';
 import { isWorkspaceDeletionPath } from './deletePolicy.js';
 import { fileReviewKind, isReviewAssetPath } from './fileReview.js';
 import { compileWorkspaceTex } from './workspaceCompile.js';
-import { deleteProjectMemory, listProjectMemories, upsertProjectMemory } from './projectMemory.js';
+import { deleteProjectMemory, listProjectMemories, projectMemoryIdForSeq, toAgentMemory, upsertProjectMemory } from './projectMemory.js';
 
 /**
  * CoreAgent 工具集。所有路径为项目相对 posix 路径，一律过 safeJoin。
@@ -391,7 +391,7 @@ export function getToolDefinitions() {
     fn('save_project_memory', '保存、更新或删除当前项目的跨会话结构化记忆（用于沉淀作者确认的术语定义、投稿与表格/插图规范、审稿意见或长期写作约束；传 id 时按编号原地更新并支持改标题/分类，不传 id 时同分类同名条目自动合并更新）',
       obj({
         action: { type: 'string', enum: ['upsert', 'delete'], description: '默认 upsert（新增或更新）；删除已有条目时传 delete 并提供 id' },
-        id: { type: 'integer', description: '更新或删除指定条目时的记忆编号（见注入记忆中的 [#id]）；传 id 更新时可仅提供需修改的字段' },
+        id: { type: 'integer', description: '当前项目内的记忆编号。更新或删除前按本轮注入的 [#id] 或 read_project_memory 核对条目，勿沿用旧对话中的编号。更新时可仅提供需修改的字段' },
         category: { type: 'string', enum: ['terminology', 'style', 'reviewer', 'constraint', 'fact'], description: '记忆分类：terminology(术语符号)/style(格式投稿)/reviewer(审稿意见)/constraint(写作约束)/fact(项目事实)' },
         title: str('简短明确的记忆标题（不超过 120 字）'),
         content: str('具体可复用的记忆内容（不超过 2000 字）'),
@@ -1615,7 +1615,7 @@ const TOOL_IMPLS = {
     const items = listProjectMemories(db, ctx.project.id, {
       category: input?.category || 'all',
       query: input?.query || '',
-    });
+    }).map(toAgentMemory);
     if (ctx.presentation) ctx.presentation.memory = { action: 'list', items };
     return {
       count: items.length,
@@ -1629,16 +1629,18 @@ const TOOL_IMPLS = {
     if (!ctx?.project?.id) return { error: '缺少项目上下文，无法保存项目记忆' };
     const db = ctx.db || getDb();
     const action = String(input?.action || 'upsert').toLowerCase();
-    if (action === 'delete') {
-      const removed = deleteProjectMemory(db, { projectId: ctx.project.id, memoryId: input.id });
-      if (ctx.presentation) ctx.presentation.memory = { action: 'delete', id: removed.id };
-      ctx.onMemoryUpdated?.();
-      return { deleted: true, id: removed.id };
-    }
     const hasId = input?.id !== undefined && input?.id !== null && input?.id !== '';
+    const memoryId = hasId || action === 'delete' ? projectMemoryIdForSeq(db, ctx.project.id, input.id) : null;
+    if (action === 'delete') {
+      deleteProjectMemory(db, { projectId: ctx.project.id, memoryId });
+      const id = Number(input.id);
+      if (ctx.presentation) ctx.presentation.memory = { action: 'delete', id };
+      ctx.onMemoryUpdated?.();
+      return { deleted: true, id };
+    }
     const result = upsertProjectMemory(db, {
       projectId: ctx.project.id,
-      memoryId: hasId ? input.id : null,
+      memoryId,
       userId: ctx.user?.id ?? null,
       category: hasId ? input?.category : (input?.category || 'fact'),
       title: input?.title,
@@ -1646,9 +1648,11 @@ const TOOL_IMPLS = {
       source: 'agent',
       pinned: input?.pinned,
     });
-    if (ctx.presentation) ctx.presentation.memory = { action: result.action, memory: result.memory, ...(result.previous ? { previous: result.previous } : {}) };
+    const saved = { action: result.action, memory: toAgentMemory(result.memory) };
+    if (result.previous) saved.previous = toAgentMemory(result.previous);
+    if (ctx.presentation) ctx.presentation.memory = saved;
     ctx.onMemoryUpdated?.();
-    return { action: result.action, memory: result.memory, ...(result.previous ? { previous: result.previous } : {}) };
+    return saved;
   },
 };
 

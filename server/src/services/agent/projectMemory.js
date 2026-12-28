@@ -46,6 +46,7 @@ export function serializeMemory(row) {
   if (!row) return null;
   return {
     id: row.id,
+    seq: row.seq,
     projectId: row.project_id,
     category: row.category,
     categoryLabel: CATEGORY_MAP.get(row.category) || '项目事实',
@@ -62,6 +63,19 @@ export function serializeMemory(row) {
 
 export function countProjectMemories(db, projectId) {
   return db.prepare('SELECT COUNT(*) AS n FROM project_memories WHERE project_id = ?').get(projectId)?.n || 0;
+}
+
+// 工具里的 id 与提示词中的 [#编号] 一致。只按项目内编号查找，避免与全局主键撞号时操作错误条目。
+export function projectMemoryIdForSeq(db, projectId, seq) {
+  const number = Number(seq);
+  if (!Number.isSafeInteger(number) || number <= 0) throw new HttpError(400, '记忆编号无效');
+  const row = db.prepare('SELECT id FROM project_memories WHERE project_id = ? AND seq = ?').get(projectId, number);
+  if (!row) throw new HttpError(404, '记忆条目不存在');
+  return row.id;
+}
+
+export function toAgentMemory({ seq, ...memory }) {
+  return { ...memory, id: seq };
 }
 
 export function listProjectMemories(db, projectId, { category = '', query = '', limit = MAX_MEMORIES_PER_PROJECT } = {}) {
@@ -211,7 +225,7 @@ export function buildProjectMemoryPrompt(db, projectId, { maxChars = DEFAULT_MEM
   for (const item of items) {
     const compactContent = item.content.replace(/\n+/g, ' / ');
     const srcLabel = item.source === 'agent' ? 'CoreAgent' : '作者';
-    const line = `- [#${item.id}]${item.pinned ? ' [置顶]' : ''} **${item.title}**（${srcLabel}）：${compactContent}`;
+    const line = `- [#${item.seq}]${item.pinned ? ' [置顶]' : ''} **${item.title}**（${srcLabel}）：${compactContent}`;
     const overhead = line.length + 32; // 给分类小标题留余量
     if (used + overhead > budget && selected.length > 0) break;
     selected.push({ ...item, line });

@@ -23,17 +23,25 @@ const activeChat = computed(() =>
   props.chats.find((c) => String(c.id) === String(props.activeChatId)) || props.activeChatMeta || null
 );
 
-const activeTitle = computed(() => {
-  const title = String(activeChat.value?.title || '').trim();
+// 旧版服务没有 seq，按完整列表的创建顺序编号，置顶和搜索都不改变编号。
+const legacyNumbers = computed(() => new Map(
+  [...props.chats].sort((a, b) => a.id - b.id).map((chat, i) => [String(chat.id), i + 1])
+));
+
+function sessionTitle(chat, inTrigger = false) {
+  const title = String(chat?.title || '').trim();
   if (title) return title;
-  return props.chats.length > 1 ? `会话 #${props.activeChatId || ''}` : '默认对话';
-});
+  if (inTrigger && props.chats.length <= 1) return '默认对话';
+  const seq = Number(chat?.seq);
+  const number = Number.isSafeInteger(seq) && seq > 0 ? seq : legacyNumbers.value.get(String(chat?.id));
+  return number ? `${inTrigger ? '会话' : '对话'} #${number}` : '默认对话';
+}
 
 const filteredChats = computed(() => {
   const q = search.value.trim().toLowerCase();
   if (!q) return props.chats;
   return props.chats.filter((c) =>
-    String(c.title || '').toLowerCase().includes(q) ||
+    sessionTitle(c).toLowerCase().includes(q) ||
     String(c.lastMessagePreview || '').toLowerCase().includes(q)
   );
 });
@@ -136,7 +144,7 @@ onBeforeUnmount(() => {
       <svg class="session-icon" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v7A2.5 2.5 0 0 1 16.5 16H10l-4 3.5V16H7.5A2.5 2.5 0 0 1 5 13.5z" />
       </svg>
-      <span class="session-title">{{ activeTitle }}</span>
+      <span class="session-title">{{ sessionTitle(activeChat, true) }}</span>
       <span v-if="chats.length > 1" class="session-count">{{ chats.length }}</span>
       <svg class="session-chevron" :class="{ open }" viewBox="0 0 12 12" aria-hidden="true">
         <path d="m3 4.5 3 3 3-3" />
@@ -206,7 +214,7 @@ onBeforeUnmount(() => {
               <div class="session-item-top">
                 <span v-if="chat.activeRunState" class="session-live-dot" title="该会话有任务正在后台运行"></span>
                 <span v-if="chat.pinned" class="session-pin-tag">置顶</span>
-                <span class="session-item-name">{{ chat.title || `对话 #${chat.id}` }}</span>
+                <span class="session-item-name">{{ sessionTitle(chat) }}</span>
                 <span class="session-item-time">{{ formatTime(chat.updatedAt) }}</span>
               </div>
               <div class="session-item-sub">

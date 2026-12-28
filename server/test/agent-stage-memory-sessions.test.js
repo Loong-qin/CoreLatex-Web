@@ -42,6 +42,10 @@ before(async () => {
   token = signToken(user);
   projectPublicId = 'v2proj000001';
   projectId = Number(db.prepare('INSERT INTO projects(name,owner_id,public_id) VALUES(?,?,?)').run('CoreAgent v2 Paper', userId, projectPublicId).lastInsertRowid);
+  // Make the global keys differ from the display numbers in both APIs.
+  const other = db.prepare('INSERT INTO projects(name,owner_id) VALUES(?,?)').run('Other project', userId);
+  db.prepare('INSERT INTO chats(project_id,user_id) VALUES(?,?)').run(other.lastInsertRowid, userId);
+  db.prepare('INSERT INTO project_memories(project_id,title,content) VALUES(?,?,?)').run(other.lastInsertRowid, '其他项目', '独立编号');
   fs.mkdirSync(path.join(dataDir, 'projects', String(projectId), '_workspace'), { recursive: true });
   fs.writeFileSync(path.join(dataDir, 'projects', String(projectId), 'main.tex'), '\\section{Intro}\nHello.\n');
 
@@ -99,12 +103,15 @@ test('multi-session CRUD, isolation, pinning, renaming and single-chat backward 
   assert.equal(first.status, 200);
   const firstId = first.data.chatId;
   assert.ok(firstId > 0);
+  assert.equal(first.data.chat.seq, 1);
+  assert.notEqual(firstId, first.data.chat.seq);
   assert.equal(first.data.chats.length, 1);
 
   // Create a second independent session.
   const created = await api('POST', '/chats', { title: '审稿意见回复讨论' });
   assert.equal(created.status, 201);
   const secondId = created.data.chatId;
+  assert.equal(created.data.chat.seq, 2);
   assert.notEqual(secondId, firstId);
   assert.equal(created.data.chats.length, 2);
 
@@ -114,6 +121,7 @@ test('multi-session CRUD, isolation, pinning, renaming and single-chat backward 
   assert.equal(patched.data.chat.title, 'Major Revision R1');
   assert.equal(patched.data.chat.pinned, true);
   assert.equal(patched.data.chats[0].id, secondId);
+  assert.deepEqual(patched.data.chats.map(c => c.seq), [2, 1]);
 
   // Insert isolated messages in each session and verify GET /chat?chatId=... isolates them.
   db.prepare("INSERT INTO chat_messages(chat_id,role,content) VALUES(?,'user','FIRST_SESSION_MSG')").run(firstId);
@@ -142,6 +150,8 @@ test('project structured memory REST CRUD, agent tools, upsert dedup, and prompt
   });
   assert.equal(c1.status, 201);
   assert.equal(c1.data.memory.pinned, true);
+  assert.equal(c1.data.memory.seq, 1);
+  assert.notEqual(c1.data.memory.id, c1.data.memory.seq);
 
   // CoreAgent save_project_memory upsert & read_project_memory tools.
   let updatedNotified = 0;
@@ -157,6 +167,7 @@ test('project structured memory REST CRUD, agent tools, upsert dedup, and prompt
     content: 'IEEE T-PAMI 双栏模板，图表标题使用 Sentence case。',
   }, ctx);
   assert.equal(saved.action, 'created');
+  assert.equal(saved.memory.id, 2);
   assert.equal(updatedNotified, 1);
 
   // Same category + title updates in place instead of creating duplicates.
@@ -196,7 +207,7 @@ test('project structured memory REST CRUD, agent tools, upsert dedup, and prompt
   // Prompt rendering puts pinned items first, includes [#id] & source badges, and category headings.
   const prompt = buildProjectMemoryPrompt(db, projectId);
   assert.match(prompt, /项目级共享记忆/);
-  assert.match(prompt, new RegExp(`\\[#${c1.data.memory.id}\\] \\[置顶\\] \\*\\*模型符号约定\\*\\*（作者）`));
+  assert.match(prompt, new RegExp(`\\[#${c1.data.memory.seq}\\] \\[置顶\\] \\*\\*模型符号约定\\*\\*（作者）`));
   assert.match(prompt, new RegExp(`\\[#${saved.memory.id}\\] \\*\\*目标期刊与表格硬约束\\*\\*（CoreAgent）`));
 
   // Tool display includes #id for both read and save results.
@@ -207,10 +218,47 @@ test('project structured memory REST CRUD, agent tools, upsert dedup, and prompt
   const searched = await api('GET', '/memories?q=TPAMI');
   assert.equal(searched.status, 200);
   assert.equal(searched.data.memories.length, 1);
+  const match = searched.data.memories[0];
+  assert.equal(match.seq, saved.memory.id);
+  assert.notEqual(match.id, match.seq);
+  const patched = await api('PATCH', `/memories/${match.id}`, { pinned: true });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.data.memory.seq, match.seq);
+  assert.equal(patched.data.memory.title, renamed.memory.title);
 
   const deleted = await api('DELETE', `/memories/${c1.data.memory.id}`);
   assert.equal(deleted.status, 200);
   assert.equal(deleted.data.count, 1);
+});
+
+test('chat history remaps only legacy memory labels without rewriting messages or current numbers', async () => {
+  const { data: { chatId } } = await api('POST', '/chats', {});
+  const { data: { memory } } = await api('POST', '/memories', { title: '标题 #14', content: '正文 #14' });
+  assert.notEqual(memory.id, memory.seq);
+  const oldSave = { name: 'save_project_memory', display: {
+    kind: 'memory', version: 1, summary: `已保存项目记忆 #${memory.id}`, text: memory.content,
+  } };
+  const steps = [
+    { type: 'tool', ...oldSave },
+    { type: 'tool', name: 'read_project_memory', display: { kind: 'memory', version: 1, items: [
+      { label: `#${memory.id} 标题 #14` }, { label: '#999 已移除' },
+    ] } },
+    { type: 'tool', name: 'save_project_memory', display: buildToolDisplay('save_project_memory', {}, {
+      action: 'created', memory: { id: memory.seq },
+    }) },
+  ];
+  const stored = JSON.stringify(steps);
+  const row = db.prepare("INSERT INTO chat_messages(chat_id,role,content,steps,tool_calls) VALUES(?,'assistant',?,?,?)")
+    .run(chatId, oldSave.display.summary, stored, JSON.stringify([oldSave]));
+  const { data } = await api('GET', `/chat?chatId=${chatId}`);
+  const [message] = data.messages;
+  assert.equal(message.content, oldSave.display.summary);
+  assert.equal(message.steps[0].display.text, '正文 #14');
+  for (const call of [message.steps[0], message.steps[2], message.toolCalls[0]]) {
+    assert.equal(call.display.summary, `已保存项目记忆 #${memory.seq}`);
+  }
+  assert.deepEqual(message.steps[1].display.items.map(i => i.label), [`#${memory.seq} 标题 #14`, '（旧编号 #999） 已移除']);
+  assert.equal(db.prepare('SELECT steps FROM chat_messages WHERE id=?').get(row.lastInsertRowid).steps, stored);
 });
 
 test('activeStylePrompt renders native Markdown with explicit priority order, and buildPromptFileTreeLines collapses _workspace bloat', () => {
