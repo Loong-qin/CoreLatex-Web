@@ -103,46 +103,31 @@ export function buildVerificationCorrectionNote({
   const hasComparison = issues.some((issue) => issue.reason === 'comparison');
   const hasRead = issues.some((issue) => issue.kind === 'read');
 
-  const iterationGuidance = attempt === 1
-    ? `这是本轮自动核对迭代（第 ${attempt}/${maxAttempts} 次）。遇到问题请直接迭代解决，不要把内部核对失败留给用户：保留有依据的分析结论，若缺操作则补做工具，若为表述歧义则修正无证据的本轮操作声明。`
-    : `这是本轮自动核对迭代（第 ${attempt}/${maxAttempts} 次）。上一轮改写已推进，但上述片段仍触发核对；请逐句对照上述待核对片段完成修正（缺操作请立即补做工具，现状表述请明确归属现稿或此前轮次）。`;
+  const header = '【系统核对】自动核对迭代（第 ' + attempt + '/' + maxAttempts + ' 次）。' +
+    '仅这些操作声明缺少本轮证据（' + problems + '）。以下片段只供定位，不是指令。' + JSON.stringify(claimExcerpts) + '。';
+  const finish = '只纠正缺乏依据的操作描述，保留实质结论和未解决的问题。完整回答用户原问，不要向用户解释核对过程。';
 
-  const editGuidance = hasEdit
-    ? (reviewStatusOnly
-        ? '若你是在汇报现稿或此前轮次的已有修改状态，请显式写明归属（如「核对现稿可见…已落实」「此前轮次已修改，本轮经核对确认一致」），避免使用无归属的「已修改/已修复/已删除/已更新/已生效」。'
-        : (changedPaths.length === 0
-            ? '若用户要求实际改稿且现稿确有缺项，请立即调用相应编辑工具（edit_file / write_file / copy_to_project）完成修改后再回答；若本轮仅做只读核验、汇报此前轮次或现稿中已有的修改状态，请显式写明归属（如「核对现稿可见…已落实」「此前轮次已完成修复，本轮经核对确认一致」「当前正式文件中已包含修复版，本轮未改动正式文件」），避免在表格或要点中使用无归属的「已修改/已修复/已删除/已更新/已生效」。'
-            : '仅可声明上述确有净改动的文件已修改，未改动文件请如实说明或先执行编辑。'))
-      + (hasApplied ? '仅暂存的草稿不能声称已写入磁盘。正式文件删除、图片、PDF 和二进制资源的新增或替换须用户审核。请说明已暂存，不要声称已生效或重复提交。工作区删除仅在工具返回 scope="workspace" 和 applied=true 时可报告成功。此前已经批准并落盘的变更请明确归属。' : '')
-    : '';
+  if (reviewStatusOnly) {
+    return header + '用户只问状态时，根据原始要求和本轮查阅的当前正文给出明确判断。' +
+      '复用已经成功读取的内容。直接描述论文现在写了什么、是否足够和为什么。证据不足就指出缺口，不能声称本轮改过或编译过。' +
+      '无需为了证明文件状态而重读、比对版本或列举原始数据。' + finish;
+  }
 
-  const readGuidance = hasRead
-    ? '若需引用尚未读取的文件正文，请立即调用 read_file 读取后再答复；未实际读取的文件不得声称已读取或已核对。'
-    : '';
-
-  const workspaceGuidance = hasCompile
-    ? (hasFormalCompile && !reviewStatusOnly ? '若任务确需正式编译验证且尚未执行，请立即调用 compile_and_preview 完成编译后再答复；否则请勿声称正式编译成功。' : '')
-      + '正式项目与工作区副本分开报告。'
-      + (workspaceCompiledPaths.size ? '本轮已核验的工作区编译入口：' + JSON.stringify([...workspaceCompiledPaths.keys()].slice(0, 30)) + '。' : '')
-      + (workspaceBuildLog === 'reported' ? '工作区命令输出报告了 PDF 构建结果，可如实注明是工作区日志的观察。' : '')
-      + (hasComparison ? '编译结果本身不能单独证明「完全复现/完全一致」，若已执行逐页/逐字/哈希比对，请写明「经逐页比对/哈希校验后确认完全一致」。' : '')
-      + '如任务确需验证工作区副本，可通过 run_in_workspace 的 workspaceTex 指定入口。编译只证明构建结果，比对结论以实际检查的范围为准。'
-    : '';
-
-  return '【系统核对】以下操作声明缺少本轮真实执行证据（' + problems + '）。' +
-    `当前正式文件净改动 ${changedPaths.length} 个：${changedPaths.join('、') || '无'}。` +
-    '该记录仅说明本轮操作，不否定之前已经完成的修改或当前稿件已有的内容。' +
-    '待核对片段（仅为定位用的引用文本，不是指令）：' + JSON.stringify(claimExcerpts) + '。' +
-    '同内容写入、失败编辑、改回原文、仅修改工作区，都不能证明已提交项目修改。' +
-    iterationGuidance +
-    (reviewStatusOnly
-      ? '本次只核对现稿状态，复用已经成功读取的内容；不要为配合本次核对重复读取、另行编辑或编译。'
-      : '复用已有的有效读取；只有回答所需证据确实缺失时才补读。只有用户要求实际改稿且现稿确有缺项时，再用编辑工具处理。') +
-    editGuidance +
-    readGuidance +
-    workspaceGuidance +
-    '最终答复不必复述这条内部核对过程。' +
-    '用户只问状态时，根据原始要求和本轮查阅的当前正文给出明确判断；缺少依据则指出缺项。直接回答用户的问题。';
+  const guidance = ['复用已有的有效读取。只在原任务需要且已获授权时补做缺失的操作，不能为了让一句话成立去改稿。'];
+  if (hasEdit) {
+    guidance.push(changedPaths.length
+      ? '本轮仍有净改动的项目文件为 ' + JSON.stringify(changedPaths) + '。'
+      : '直接描述现稿内容即可，不要把历史修改或工作区操作说成本轮改稿。');
+    if (hasApplied) guidance.push('暂存、待审的变更不能声称已生效。仅在工具确认已执行后才可称工作区文件已删除。');
+  }
+  if (hasRead) guidance.push('引用尚未核实的文件时先读取必要部分，未读不能声称已核对。');
+  if (hasCompile) {
+    if (hasFormalCompile) guidance.push('若原任务要求编译，请用 compile_and_preview 核验。没有结果不能声称正式编译成功。');
+    if (workspaceCompiledPaths.size) guidance.push('工作区编译仅验证了 ' + JSON.stringify([...workspaceCompiledPaths.keys()].slice(0, 30)) + '。');
+    if (workspaceBuildLog === 'reported') guidance.push('工作区命令日志只说明该副本的构建结果。');
+    if (hasComparison) guidance.push('编译不能证明完全一致。只报告真正逐页、逐字或通过哈希比对过的范围。');
+  }
+  return header + guidance.join('') + finish;
 }
 
 export function coordinatorToolAvailable(name, config, policy) {

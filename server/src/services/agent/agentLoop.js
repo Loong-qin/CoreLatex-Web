@@ -31,7 +31,7 @@ import { renderWorkerReports } from './collaborationReports.js';
 import { compactDuplicateReads, retainVisibleReadPermissions } from './readContext.js';
 import { createRunContextCompactor, RUN_CONTEXT_ANCHOR, shortenOversizedToolResults } from './runCompaction.js';
 import { buildProjectMemoryPrompt } from './projectMemory.js';
-import { touchChat } from './chatSessions.js';
+import { stripContextWrappers, touchChat } from './chatSessions.js';
 import { buildSystemPrompt, buildTurnMessages } from './promptBuilder.js';
 export { buildSystemPrompt } from './promptBuilder.js';
 import {
@@ -361,6 +361,15 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
   const state = createRunState({
     db, chatId, messageId, runStartedAt, ctx, requestRuntime, redactor, emit, lastUserText, reviewStatusOnly,
   });
+  // Only real user input updates this request. The last role=user message
+  // may instead be a workflow instruction, a report or a recovery note.
+  const initialRequest = stripContextWrappers(lastUserText);
+  const taskReminder = () => {
+    const updates = state.collaborationUserRequest.slice(lastUserText.length);
+    const text = redactor.redactText(initialRequest + updates).trim();
+    const brief = text.length <= 320 ? text : text.slice(0, 140) + ' … ' + text.slice(-176);
+    return brief ? '\n本轮用户请求摘录 ' + JSON.stringify(brief) + '。以完整请求及用户后续更正为准。' : '';
+  };
   ctx.onNoProgress = (gate) => state.requestHandoff(gate);
   ctx.manuscriptTask = () => !!reviewThread || state.reviewStatusOnly || isManuscriptTask(state.collaborationUserRequest);
 
@@ -609,7 +618,10 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
           transformContext: prepareLiveContext,
           onPayload: logPayload,
           getSteeringMessages: takeInputs,
-          getFollowUpMessages,
+          // Keep internal follow-ups tied to the original question. Steering
+          // messages already carry the user's words and stay verbatim.
+          getFollowUpMessages: async () => (await getFollowUpMessages()).map(message =>
+            message[RUN_CONTEXT_ANCHOR] ? message : { ...message, content: message.content + taskReminder() }),
         },
         handleLoopEvent,
         signal,

@@ -81,12 +81,12 @@ fs.writeFileSync(path.join(dir,'main.log'),'Output written on main.pdf');`);
         return text(res, '经本轮核对当前正式文件确认，图稿四项（Fig03、Fig04）均已修复。本轮未改动正式文件。');
       }
       if (mode === 'iterative-tool-repair') {
-        if (correctionCount === 0) return text(res, '已修改 notes.txt 并编译通过。');
-        if (!n('read_file')) return tool(res, 'read_file', { path: 'notes.txt' });
-        if (!n('edit_file')) return tool(res, 'edit_file', { path: 'notes.txt', search: 'Original text.', replace: 'Actual edit.' });
-        if (correctionCount === 1) return text(res, '已修改 notes.txt 并编译通过。');
+        if (correctionCount === 0) return text(res, '已修改 data/notes.txt 并编译通过。');
+        if (!n('read_file')) return tool(res, 'read_file', { path: 'data/notes.txt' });
+        if (!n('edit_file')) return tool(res, 'edit_file', { path: 'data/notes.txt', search: 'Original text.', replace: 'Actual edit.' });
+        if (correctionCount === 1) return text(res, '已修改 data/notes.txt 并编译通过。');
         if (!n('compile_and_preview')) return tool(res, 'compile_and_preview', { pages: '1' });
-        return text(res, '已修改 notes.txt 并编译通过。');
+        return text(res, '已修改 data/notes.txt 并编译通过。');
       }
       if (mode === 'view-image-read-evidence') {
         if (!n('view_image')) return tool(res, 'view_image', { path: 'fig.png' });
@@ -107,9 +107,9 @@ fs.writeFileSync(path.join(dir,'main.log'),'Output written on main.pdf');`);
       }
       if (mode.startsWith('review-')) {
         if (mode === 'review-with-edit') {
-          if (!n('read_file')) return tool(res, 'read_file', { path: 'notes.txt' });
-          if (!n('edit_file')) return tool(res, 'edit_file', { path: 'notes.txt', search: 'Original text.', replace: 'Actual edit.' });
-          return text(res, '已修改 notes.txt。');
+          if (!n('read_file')) return tool(res, 'read_file', { path: 'data/notes.txt' });
+          if (!n('edit_file')) return tool(res, 'edit_file', { path: 'data/notes.txt', search: 'Original text.', replace: 'Actual edit.' });
+          return text(res, '已修改 data/notes.txt。');
         }
         if (!n('read_file')) return tool(res, 'read_file', { path: 'main.tex' });
         if (mode === 'review-attempt-edit' && !n('edit_file')) {
@@ -121,25 +121,25 @@ fs.writeFileSync(path.join(dir,'main.log'),'Output written on main.pdf');`);
         return text(res, statusAnswer);
       }
       if (mode==='fake-then-noop') {
-        if (!corrected) return text(res,'已完成编辑，请审核。notes.txt 已修改。');
-        if (!n('read_file')) return tool(res,'read_file',{path:'notes.txt'});
-        if (!n('edit_file')) return tool(res,'edit_file',{path:'notes.txt',search:'Original text.',replace:'Original text.'});
-        return text(res,'已完成编辑，请审核。notes.txt 已修改。');
+        if (!corrected) return text(res,'已完成编辑，请审核。data/notes.txt 已修改。');
+        if (!n('read_file')) return tool(res,'read_file',{path:'data/notes.txt'});
+        if (!n('edit_file')) return tool(res,'edit_file',{path:'data/notes.txt',search:'Original text.',replace:'Original text.'});
+        return text(res,'已完成编辑，请审核。data/notes.txt 已修改。');
       }
       if (mode==='fake-progress' || mode==='fake-question') {
         const name=mode==='fake-progress'?'report_progress':'ask_user';
-        if (!n(name)) return tool(res,name,name==='report_progress'?{summary:'已完成编辑，请审核。'}:{question:'notes.txt 已修改，请审核本次修改。',options:['确认']});
+        if (!n(name)) return tool(res,name,name==='report_progress'?{summary:'已完成编辑，请审核。'}:{question:'data/notes.txt 已修改，请审核本次修改。',options:['确认']});
         return text(res,'本轮尚未执行修改。');
       }
-      if (!n('read_file')) return tool(res,'read_file',{path: mode==='failed-read'?'missing.tex':'notes.txt'});
-      if (corrected) return text(res,mode==='partial'?'已完成编辑，请审核。notes.txt 已修改。':'本轮未产生项目修改。');
+      if (!n('read_file')) return tool(res,'read_file',{path: mode==='failed-read'?'missing.tex':'data/notes.txt'});
+      if (corrected) return text(res,mode==='partial'?'已完成编辑，请审核。data/notes.txt 已修改。':'本轮未产生项目修改。');
       if (mode==='read-fake-other') return text(res,'已读取 untouched.tex。');
       if (mode==='failed-read') return text(res,'已读取 missing.tex。');
       if (mode==='fake-compile') return text(res,'编译通过。');
-      if (!n('edit_file')) return tool(res,'edit_file',{path:'notes.txt',search:'Original text.',replace:mode==='noop'?'Original text.':'Actual edit.'});
-      if (mode==='reverted' && n('edit_file')===1) return tool(res,'edit_file',{path:'notes.txt',search:'Actual edit.',replace:'Original text.'});
-      if (mode==='partial') return text(res,'已修改 notes.txt、untouched.tex，请审核。');
-      return text(res,'已完成编辑，请审核。notes.txt 已修改。');
+      if (!n('edit_file')) return tool(res,'edit_file',{path:'data/notes.txt',search:'Original text.',replace:mode==='noop'?'Original text.':'Actual edit.'});
+      if (mode==='reverted' && n('edit_file')===1) return tool(res,'edit_file',{path:'data/notes.txt',search:'Actual edit.',replace:'Original text.'});
+      if (mode==='partial') return text(res,'已修改 data/notes.txt、untouched.tex，请审核。');
+      return text(res,'已完成编辑，请审核。data/notes.txt 已修改。');
     });
   });
   await new Promise(resolve=>llm.listen(0,'127.0.0.1',resolve));
@@ -154,7 +154,9 @@ after(async()=>{ llm?.closeAllConnections(); await new Promise(resolve=>llm.clos
 function fixture() {
   const id=Number(db.prepare('INSERT INTO projects(name,owner_id,public_id) VALUES(?,?,?)').run('Evidence fixture',owner.id,randomUUID()).lastInsertRowid);
   const dir=path.join(dataDir,'projects',String(id)); fs.mkdirSync(dir,{recursive:true});
-  fs.writeFileSync(path.join(dir,'notes.txt'),'Original text.\n'); fs.writeFileSync(path.join(dir,'untouched.tex'),'Human-owned original.\n');
+  // Exercise edits on a manuscript input. Standalone text documents are out of scope.
+  fs.mkdirSync(path.join(dir,'data'));
+  fs.writeFileSync(path.join(dir,'data/notes.txt'),'Original text.\n'); fs.writeFileSync(path.join(dir,'untouched.tex'),'Human-owned original.\n');
   const cid=Number(db.prepare('INSERT INTO chats(project_id,user_id) VALUES(?,?)').run(id,owner.id).lastInsertRowid);
   return {project:db.prepare('SELECT * FROM projects WHERE id=?').get(id),chat:db.prepare('SELECT * FROM chats WHERE id=?').get(cid),dir};
 }
@@ -212,19 +214,19 @@ async function runReview(f, scenario, question) {
 }
 test('split hallucinated completion never reaches streamed or saved text; one repair with no-op cannot submit',async()=>{
   const f=await run('fake-then-noop'); noReview(f); assert.equal(requests,4); assert.equal(f.result.status,'failed');
-  assert.doesNotMatch(f.row.content,/已完成编辑，请审核|notes\.txt 已修改/);
-  assert.doesNotMatch(f.events.filter(e=>e.type==='token').map(e=>e.text).join(''),/已完成编辑|notes\.txt 已修改/);
-  assert.match(f.row.content,/没有可提交的有效修改/); assert.equal(fs.readFileSync(path.join(f.dir,'notes.txt'),'utf8'),'Original text.\n');
+  assert.doesNotMatch(f.row.content,/已完成编辑，请审核|data\/notes\.txt 已修改/);
+  assert.doesNotMatch(f.events.filter(e=>e.type==='token').map(e=>e.text).join(''),/已完成编辑|data\/notes\.txt 已修改/);
+  assert.match(f.row.content,/没有可提交的有效修改/); assert.equal(fs.readFileSync(path.join(f.dir,'data/notes.txt'),'utf8'),'Original text.\n');
   assert.equal(f.events.filter(e=>e.type==='activity'&&e.phase==='verification').length,1);
   const edits=f.steps.filter(s=>s.type==='tool'&&s.name==='edit_file'); assert.equal(JSON.parse(edits[0].result).changed,false);
 });
 for (const scenario of ['noop','reverted']) test(scenario+' edits leave no net diff or review entry',async()=>{
   const f=await run(scenario); noReview(f); assert.equal(f.result.status,'completed'); assert.match(f.row.content,/本轮未产生项目修改/);
-  assert.doesNotMatch(f.row.content,/已完成编辑，请审核/); assert.equal(fs.readFileSync(path.join(f.dir,'notes.txt'),'utf8'),'Original text.\n');
+  assert.doesNotMatch(f.row.content,/已完成编辑，请审核/); assert.equal(fs.readFileSync(path.join(f.dir,'data/notes.txt'),'utf8'),'Original text.\n');
 });
 test('one real edit does not authorize claiming a second untouched file was edited',async()=>{
   const f=await run('partial'); assert.equal(f.result.status,'completed'); assert.ok(f.result.changeset);
-  assert.deepEqual(f.result.changeset.files.map(v=>v.filePath),['notes.txt']); assert.doesNotMatch(f.row.content,/已修改 notes\.txt、untouched\.tex/);
+  assert.deepEqual(f.result.changeset.files.map(v=>v.filePath),['data/notes.txt']); assert.doesNotMatch(f.row.content,/已修改 data\/notes\.txt、untouched\.tex/);
   assert.equal(fs.readFileSync(path.join(f.dir,'untouched.tex'),'utf8'),'Human-owned original.\n');
 });
 for (const scenario of ['read-fake-other','failed-read','fake-compile']) test(scenario+' requires its own successful execution evidence',async()=>{
@@ -244,7 +246,7 @@ for (const scenario of ['fake-progress','fake-question']) test(scenario+' cannot
 });
 test('genuine read/edit completion still applies the exact proposal without extra verification API requests',async()=>{
   const f=await run('real'); assert.equal(requests,3); assert.equal(f.result.status,'completed'); assert.ok(f.result.changeset);
-  assert.equal(fs.readFileSync(path.join(f.dir,'notes.txt'),'utf8'),'Actual edit.\n'); assert.match(f.row.content,/已完成编辑，请审核/);
+  assert.equal(fs.readFileSync(path.join(f.dir,'data/notes.txt'),'utf8'),'Actual edit.\n'); assert.match(f.row.content,/已完成编辑，请审核/);
   assert.equal(f.events.some(e=>e.type==='activity'&&e.phase==='verification'),false);
   const persistedCalls=JSON.parse(f.row.tool_calls);
   for (const step of f.steps.filter(s=>s.type==='tool')) {
@@ -287,6 +289,7 @@ for (const scenario of ['source-follow-up-applied', 'source-follow-up-staged']) 
       assert.doesNotMatch(rendered, /本轮只完成来源核查|没有新增正文或图文件修改/);
       assert.match(rendered, /原文说明横轴单位为毫米。本次补查没有再次修改正文/);
       assert.match(rendered, /来源正文也已补查/);
+      assert.ok(rendered.indexOf('原文说明横轴单位为毫米') < rendered.indexOf('暂存版本已通过编译'));
     }
     assert.equal(f.steps.some(step => step.code === 'EXECUTION_CLAIM_UNSUPPORTED'), false);
   });
@@ -361,6 +364,8 @@ test('current source inspection cannot validate false edit or compile claims in 
   assert.match(correction.content, /用户只问状态时，根据原始要求和本轮查阅的当前正文给出明确判断/);
   assert.match(correction.content, /复用已经成功读取的内容/);
   assert.match(correction.content, /我已修改 main\.tex/);
+  assert.ok(correction.content.includes(reviewQuestion), 'answer the review question after correcting the claim');
+  assert.doesNotMatch(correction.content, /明确归属|请显式写明|当前正式文件净改动/);
   const diagnostic = result.steps.find(step => step.code === 'EXECUTION_CLAIM_UNSUPPORTED');
   assert.ok(diagnostic, 'future misclassification can be traced to the actual bounded claim');
   assert.deepEqual(diagnostic.issues.map(issue => issue.kind), ['edit', 'compile']);
@@ -370,13 +375,38 @@ test('current source inspection cannot validate false edit or compile claims in 
   assert.equal(diagnostic.evidence.compileSucceeded, false);
 });
 
+test('a correction after several turns keeps the actual question and newer instructions in view', async () => {
+  const f = reviewFixture();
+  const question = '对于意见2-1是否实现了基本闭环或者还有什么漏洞需要处理？';
+  const update = '只谈实质缺口，不用讲文件状态。';
+  const history = db.prepare('INSERT INTO chat_messages(chat_id,role,content) VALUES (?,?,?)');
+  history.run(f.chat.id, 'user', '审稿意见 2-1 ' + originalReview);
+  history.run(f.chat.id, 'assistant', '之前的检查记录。');
+  let sent = false;
+  f.runControl = { takeInputs() {
+    if (sent || !requests) return [];
+    sent = true;
+    return [{ role: 'user', content: update, timestamp: Date.now() }];
+  } };
+  const result = await runReview(f, 'review-fake-operations',
+    question + '\n\n[用户选中的内容]\nSELECTION_ONLY\n[选中内容结束]');
+  noReview(result);
+  assert.equal(result.calls.length, 3, 'one read, a false claim and its existing correction');
+  const messages = result.calls.at(-1).messages;
+  const correction = messages.find(m => m.role === 'user' && m.content.startsWith?.('【系统核对】'));
+  assert.ok(correction.content.includes(question) && correction.content.includes(update));
+  assert.doesNotMatch(correction.content, /SELECTION_ONLY|之前的检查记录|显式写明归属/);
+  assert.ok(messages.some(m => m.role === 'user' && m.content === update));
+  assert.equal(result.row.content, statusAnswer);
+});
+
 test('a status question with an explicit extra edit follows the normal write workflow', async () => {
   const result = await runReview(reviewFixture(), 'review-with-edit',
-    originalReview + '\n\n' + reviewQuestion + '\n顺便把 notes.txt 中的 Original text. 改为 Actual edit.');
+    originalReview + '\n\n' + reviewQuestion + '\n顺便把 data/notes.txt 中的 Original text. 改为 Actual edit.');
   assert.equal(result.result.status, 'completed');
   assert.ok(result.result.changeset);
-  assert.match(result.row.content, /已修改 notes\.txt/);
-  assert.equal(fs.readFileSync(path.join(result.dir, 'notes.txt'), 'utf8'), 'Actual edit.\n');
+  assert.match(result.row.content, /已修改 data\/notes\.txt/);
+  assert.equal(fs.readFileSync(path.join(result.dir, 'data/notes.txt'), 'utf8'), 'Actual edit.\n');
 });
 
 test('read_file(find) zero-match observations populate readPaths and converging audit rewrites iterate without failing', async () => {
@@ -396,12 +426,12 @@ test('missing edit and compile claims iteratively execute the missing tools unti
   const f = await run('iterative-tool-repair');
   assert.equal(f.result.status, 'completed');
   assert.ok(f.result.changeset?.applied);
-  assert.equal(fs.readFileSync(path.join(f.dir, 'notes.txt'), 'utf8'), 'Actual edit.\n');
+  assert.equal(fs.readFileSync(path.join(f.dir, 'data/notes.txt'), 'utf8'), 'Actual edit.\n');
   assert.doesNotMatch(f.row.content, /系统核对未通过/);
-  assert.match(f.row.content, /已修改 notes\.txt 并编译通过/);
+  assert.match(f.row.content, /已修改 data\/notes\.txt 并编译通过/);
   const checks = f.steps.filter((step) => step.type === 'activity' && step.code === 'EXECUTION_CLAIM_UNSUPPORTED');
   assert.equal(checks.length, 2);
-  assert.deepEqual(checks[1].evidence.changedPaths, ['notes.txt']);
+  assert.deepEqual(checks[1].evidence.changedPaths, ['data/notes.txt']);
   assert.deepEqual(checks[1].issues.map((item) => item.kind), ['compile']);
 });
 

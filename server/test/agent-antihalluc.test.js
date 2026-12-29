@@ -99,7 +99,8 @@ function handleOpenAi(json, res) {
   let scenario = null;
   let lastScenarioIdx = -1;
   msgs.forEach((m, i) => {
-    if (m.role !== 'user') return;
+    // Internal messages may quote the original scenario to keep the answer on topic.
+    if (m.role !== 'user' || /^【(?:系统便签|系统核对)】/.test(textOf(m))) return;
     for (const [kw, tag] of SCENARIOS) {
       if (textOf(m).includes(kw)) { scenario = tag; lastScenarioIdx = i; }
     }
@@ -172,6 +173,7 @@ async function startTestApp() {
     baseUrl: `http://127.0.0.1:${server.address().port}`,
     async close() {
       await new Promise((r) => server.close(r));
+      resetDb(); // Release the SQLite file before removing the test project on Windows.
       fs.rmSync(dir, { recursive: true, force: true });
     },
   };
@@ -235,8 +237,8 @@ before(async () => {
 });
 
 after(async () => {
-  await srv?.close();
   llm?.close();
+  await srv?.close();
 });
 
 // ---------- 用例 ----------

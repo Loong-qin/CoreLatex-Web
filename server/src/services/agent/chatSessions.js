@@ -37,7 +37,7 @@ export function sanitizeAutoChatTitle(value) {
   return clean;
 }
 
-function stripContextWrappers(text) {
+export function stripContextWrappers(text) {
   return String(text ?? '')
     .replace(/\[用户上传了\s*\d+\s*个附件\][\s\S]*$/m, '')
     .replace(/\[用户选中的内容[\s\S]*?\[选中内容结束\]/g, '')

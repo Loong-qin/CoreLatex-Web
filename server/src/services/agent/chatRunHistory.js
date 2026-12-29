@@ -65,4 +65,4 @@ export function replayedMessageContent({ role, content, toolCount }) {
 
 export const ROUND_NOTE =
   '【系统便签】历史文件快照仅供定位。使用文件作为依据前核对当前原文，edit_file 的 search 取自当前读取结果。' +
-  '区分现稿已有内容和本轮行动，读取、修改及编译的完成声明须有本轮实际证据。';
+  '读取、修改及编译须有本轮证据。答复先解决用户的问题，核查现稿时直接说明论文内容和判断依据。';

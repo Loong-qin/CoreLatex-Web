@@ -415,9 +415,12 @@ export async function finalizeRunDelivery({
         state.sourceFollowUp && workflow.snapshot().nodes.some((node) => node.id === 'research' && node.status === 'completed')
           ? '来源正文也已补查。' : '',
       ].filter(Boolean).join('');
-      const [[firstIndex, firstText], ...rest] = blocks;
-      const hasAnswer = firstText.trim() || rest.some(([, text]) => text.trim());
-      if (summary) blocks = [[firstIndex, summary + (hasAnswer ? '\n\n' + firstText : '')], ...rest];
+      // Keep the user's answer first. Preserve the verified work summary
+      // even when the last response only discusses a follow-up check.
+      if (summary) {
+        const [index, text] = blocks.at(-1);
+        blocks = [...blocks.slice(0, -1), [index, text + (blocks.some(([, s]) => s.trim()) ? '\n\n' : '') + summary]];
+      }
     }
     state.commitNarration(blocks, { atEnd: true });
     if (state.layoutNotice && !state.runFailed) state.appendNote(state.layoutNotice, { prefix: '\n\n' });
