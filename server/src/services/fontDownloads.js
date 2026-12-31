@@ -2,6 +2,7 @@ import dns from 'node:dns';
 import net from 'node:net';
 import https from 'node:https';
 import { createHash } from 'node:crypto';
+import { APP_VERSION } from '../config.js';
 import { HttpError } from '../util.js';
 import { getTexMirrorConfig } from './texMirrors.js';
 
@@ -82,7 +83,7 @@ async function getResponse(url, addresses, request, signal) {
       else callback(null, addresses[0].address, addresses[0].family);
     };
     const req = request(url, { lookup: pinnedLookup, signal, agent: false, headers: {
-      'User-Agent': 'CoreLatex/1.0 font downloader', Accept: 'font/*,application/octet-stream;q=0.9,*/*;q=0.1',
+      'User-Agent': `CoreLatex/${APP_VERSION} font downloader`, Accept: 'font/*,application/octet-stream;q=0.9,*/*;q=0.1',
       'Accept-Encoding': 'identity',
     } }, resolve);
     req.on('error', reject);

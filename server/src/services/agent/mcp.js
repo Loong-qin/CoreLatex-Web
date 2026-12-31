@@ -1,3 +1,4 @@
+import { APP_VERSION } from '../../config.js';
 import { getDb } from '../../db.js';
 import { HttpError } from '../../util.js';
 
@@ -55,7 +56,7 @@ async function getConnection(userId, server, signal) {
     args: server.args || [],
     env: { ...process.env, ...(server.env || {}) },
   });
-  const client = new sdk.Client({ name: 'corelatex', version: '1.0.0' });
+  const client = new sdk.Client({ name: 'corelatex', version: APP_VERSION });
   const abort = () => { void client.close().catch(() => {}); };
   signal?.addEventListener('abort', abort, { once: true });
   try {

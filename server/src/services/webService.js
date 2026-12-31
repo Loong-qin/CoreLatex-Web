@@ -6,6 +6,7 @@
 import net from 'node:net';
 import dns from 'node:dns';
 import { promisify } from 'node:util';
+import { APP_VERSION } from '../config.js';
 
 const dnsLookup = promisify(dns.lookup);
 
@@ -13,7 +14,7 @@ const FETCH_TIMEOUT_MS = 15_000;
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_REDIRECTS = 4;
 const TEXT_CAP = 20_000;
-const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 CoreLatexAgent/1.0';
+const UA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 CoreLatexAgent/${APP_VERSION}`;
 const SEARCH_TIMEOUT_MS = 10_000;
 const SEARCH_TOTAL_TIMEOUT_MS = 20_000;
 const PUBLIC_SEARCH_TIMEOUT_MS = 5_000;

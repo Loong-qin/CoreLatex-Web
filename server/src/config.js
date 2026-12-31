@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
+export const APP_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+
 export const DATA_DIR = process.env.CORELATEX_DATA_DIR
   ? path.resolve(process.env.CORELATEX_DATA_DIR)
   : path.join(ROOT, 'data');
