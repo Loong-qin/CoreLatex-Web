@@ -1,5 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -196,7 +198,7 @@ for (const entity of ['chats', 'projects', 'users']) test(`permanent ${entity} d
   assert.equal(db.prepare('SELECT COUNT(*) n FROM agent_drafts WHERE chat_id=?').get(kept.chatId).n, 1);
 });
 
-test('recovered text and image bytes reach the real compile preview through the same isolated draft', async () => {
+test('recovered text and image bytes reach the real compile preview through the same isolated draft', async t => {
   const ctx = fixture();
   fs.writeFileSync(path.join(ctx.projectDir, 'main.tex'), 'disk source');
   const draft = openAgentDraft(ctx);
@@ -212,6 +214,19 @@ test('recovered text and image bytes reach the real compile preview through the 
   binary('pdflatex', `const fs=require('node:fs');fs.mkdirSync('.build',{recursive:true});fs.writeFileSync(${JSON.stringify(marker)},JSON.stringify({text:fs.readFileSync('main.tex','utf8'),image:fs.readFileSync('figure.png').toString('base64')}));fs.writeFileSync('.build/main.pdf','%PDF-1.4 fake');fs.writeFileSync('.build/main.log','Output written on main.pdf');`);
   binary('pdfinfo', "console.log('Pages: 1');");
   binary('pdftoppm', "require('node:fs').writeFileSync(process.argv.at(-1)+'-1.jpg',Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+lm3sAAAAASUVORK5CYII=','base64'));");
+  // Windows cannot launch the three extensionless Node fixtures by shebang.
+  if (process.platform === 'win32') {
+    const spawn = childProcess.spawn;
+    const fixtureSpawn = t.mock.method(childProcess, 'spawn', (command, args, options) => {
+      const name = path.basename(command);
+      const script = path.join(bin, name);
+      if (['pdflatex', 'pdfinfo', 'pdftoppm'].includes(name) && (command === name || command === script))
+        return spawn(process.execPath, [script, ...args], options);
+      return spawn(command, args, options);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { fixtureSpawn.mock.restore(); syncBuiltinESMExports(); });
+  }
   const oldPath = process.env.PATH; process.env.PATH = bin + path.delimiter + oldPath;
   try {
     const out = await call(resumed, 'compile_and_preview', { pages: [1] });
@@ -389,6 +404,7 @@ test('publishInterruptedDrafts promotes unpublished active checkpoints to inline
 
   // Default auto-apply mode (confirmBeforeApply=false): directly applied into reversible inline hunk review.
   const autoCtx = fixture();
+  autoCtx.agentConfig.confirmBeforeApply = false;
   db.prepare('INSERT OR REPLACE INTO settings(user_id,agent_config) VALUES(?,?)')
     .run(autoCtx.user.id, JSON.stringify({ confirmBeforeApply: false }));
   openAgentDraft(autoCtx);

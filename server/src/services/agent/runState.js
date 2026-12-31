@@ -69,6 +69,7 @@ export function createRunState({
     runStartedAt,
     reviewStatusOnly,
     collaborationUserRequest: lastUserText,
+    questionAnswers: [],
     goalVersion: 0,
     collaborationRevision: 0,
     allToolCalls: [],

@@ -456,7 +456,7 @@ export const sessionActions = {
       if (typeof result.hasSummary === 'boolean') this.hasSummary = result.hasSummary;
       this._recordContextUsage(result.contextUsage);
       if (result.compressed) uiFor(this).toast('上下文已压缩');
-      else uiFor(this).toast('当前没有可压缩的较早对话', 'warn');
+      else uiFor(this).toast('没有可进一步精简的较早对话，已保留现有上下文');
       return !!result.compressed;
     } catch (error) {
       if (currentProject() && isCurrentSession(this, session)) uiFor(this).error(error.message || '压缩上下文失败');

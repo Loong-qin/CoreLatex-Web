@@ -2,6 +2,11 @@
 // for drafting, never a fresh file read or permission to write a range.
 const SIDE_LIMIT = 1400;
 
+// The editor's file and line caption is reference metadata, not a request.
+export function stripSelectionCaption(value) {
+  return String(value ?? '').replace(/^> (?:📎 )?\*\*选中内容\*\* · [^\n]*$/gm, '');
+}
+
 export function selectionFocus(content, start, end) {
   return {
     line: 1 + (content.slice(0, start).match(/\n/g)?.length ?? 0),

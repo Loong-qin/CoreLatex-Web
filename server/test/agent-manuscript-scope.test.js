@@ -87,3 +87,13 @@ test('allow paper inputs, technical intermediates and unrelated tasks', () => {
   assert.equal(manuscriptScopeError('write_file', { path: 'notes.txt' }, {}), null);
   assert.equal(manuscriptScopeError('save_project_memory', { title: '术语约定' }, {}), null);
 });
+
+test('read text sources can be revised in place without treating them as new deliverables', () => {
+  const task = { ...ctx, reads: new Map([['notes.txt', 'read'], ['report.txt', 'read'], ['reply.md', 'read']]) };
+  const check = file => manuscriptScopeError('edit_file', { path: file, replace: 'Revised text.' }, task);
+  assert.equal(check('notes.txt'), null);
+  assert.equal(check('report.txt')?.code, 'MANUSCRIPT_SCOPE');
+  assert.equal(check('reply.md')?.code, 'MANUSCRIPT_SCOPE');
+  assert.equal(manuscriptScopeError('write_file', { path: 'new.txt', content: 'new' }, task)?.code, 'MANUSCRIPT_SCOPE');
+  assert.equal(manuscriptScopeError('delete_file', { path: 'notes.txt' }, task)?.code, 'MANUSCRIPT_SCOPE');
+});

@@ -22,6 +22,7 @@ import { assessExecutionClaims } from './executionEvidence.js';
 import { workspaceSourceMatches } from './workspaceCompile.js';
 import { getActiveStylePresets } from '../stylePresets.js';
 import { activeStylePrompt } from './manuscriptStyle.js';
+import { skillPromptSection } from './skills.js';
 import { toolInvalidatesCompilation } from './workflowGraph.js';
 import { isManuscriptTask, manuscriptScopeError } from './manuscriptScope.js';
 import { createOrchestrator } from './orchestrator.js';
@@ -32,7 +33,7 @@ import { compactDuplicateReads, retainVisibleReadPermissions } from './readConte
 import { createRunContextCompactor, RUN_CONTEXT_ANCHOR, shortenOversizedToolResults } from './runCompaction.js';
 import { buildProjectMemoryPrompt } from './projectMemory.js';
 import { stripContextWrappers, touchChat } from './chatSessions.js';
-import { buildSystemPrompt, buildTurnMessages } from './promptBuilder.js';
+import { createSystemPrompt, buildTurnMessages, extractTextContent } from './promptBuilder.js';
 export { buildSystemPrompt } from './promptBuilder.js';
 import {
   createProviderThinkingCollector,
@@ -45,6 +46,7 @@ import {
 export { createProviderThinkingCollector, shrinkForContextRetry, buildResumeNote } from './deliveryPipeline.js';
 import { createRedactor, createRunState, freshnessNote, visibleModelError } from './runState.js';
 import { createSpecialistRunner } from './specialistRunner.js';
+import { canAnswerWith } from './readOnlyTools.js';
 import { coordinatorToolAvailable, createTurnHandlers } from './turnGate.js';
 
 /**
@@ -55,25 +57,14 @@ import { coordinatorToolAvailable, createTurnHandlers } from './turnGate.js';
  * 4. finalizing — 交付前复核、草稿落盘、状态收敛与最终答复发布（deliveryPipeline）。
  */
 
-function estimateCoordinatorFixedTokens({ project, settings = {}, db = null }) {
-  let agentConfig = {};
-  try { agentConfig = JSON.parse(settings.agent_config || '{}') || {}; } catch { /* 默认 */ }
-  const policy = collaborationPolicy(agentConfig);
-  const systemPrompt = buildSystemPrompt({
-    project,
-    settings,
-    agentConfig,
-    db,
-    confirmBeforeApply: agentConfig.confirmBeforeApply === true,
-    orchestrationPolicy: policy,
-  });
+function estimateCoordinatorFixedTokens(systemPrompt, agentConfig, policy) {
   const tools = getToolDefinitions()
     .map((definition) => definition.function)
-    .filter((tool) => coordinatorToolAvailable(tool.name, agentConfig, policy));
+    .filter((tool) => coordinatorToolAvailable(tool.name, agentConfig, policy) && (!agentConfig.replyOnly || canAnswerWith(tool.name)));
   return estimateRequestContext({ systemPrompt, tools }).fixedTokens;
 }
 
-function buildCoordinatorTools({ ctx, state, orchestrator, collaboration, mcpTools, user, agentConfig, orchestrationPolicy, requestRuntime, redactor, runControl, signal }) {
+function buildCoordinatorTools({ ctx, state, orchestrator, collaboration, mcpTools, user, agentConfig, orchestrationPolicy, requestRuntime, redactor, runControl, signal, receiveAnswer }) {
   const workflow = orchestrator.workflow;
   const executionGraph = orchestrator.execution;
   const stage = orchestrator.stage;
@@ -129,6 +120,7 @@ function buildCoordinatorTools({ ctx, state, orchestrator, collaboration, mcpToo
         parameters: { type: 'object', properties: { phase: { type: 'string', enum: ['analysis', 'review', 'all'] } }, required: ['phase'] },
         run: async (input) => {
           const result = await collaboration.execute(input);
+          if (ctx.steeringSignal?.aborted) return { error: '用户已更新要求，原分工已过期。' };
           if (input.phase !== 'analysis') {
             if (result.ready) requestRuntime.clearIssues();
             else requestRuntime.requireRepair(result.reports, repairInputKey(result.reports, filterMeaningfulChanges(ctx.changesetBuffer), (file) => projectEvidenceHash(ctx, file)));
@@ -184,11 +176,8 @@ function buildCoordinatorTools({ ctx, state, orchestrator, collaboration, mcpToo
           }
         }
         signal?.throwIfAborted();
-        if (state.reviewStatusOnly && requestsReviewAction(answer)) state.reviewStatusOnly = false;
-        state.collaborationUserRequest += '\n\n用户回答：' + answer;
-        state.goalVersion++;
-        state.collaborationRevision++;
-        collaboration?.invalidate({ includeAnalysis: true, reason: '已收到用户事实，重新核对任务范围' });
+        state.questionAnswers.push({ question: input.question, answer });
+        await receiveAnswer(answer);
         state.activity('已收到回答，继续执行当前任务。');
         return { answer };
       },
@@ -220,20 +209,20 @@ function buildCoordinatorTools({ ctx, state, orchestrator, collaboration, mcpToo
       return execute.call(tool, id, ...args);
     };
   }
-  return piTools;
+  return ctx.agentConfig.replyOnly ? piTools.filter(tool => canAnswerWith(tool.name)) : piTools;
 }
 
-export async function runAgent({ user, project, chat, messages, modelConfig, currentFile, currentContent, manuscriptFocus, reviewThread, emit, signal, runControl }) {
+export async function runAgent({ user, project, chat, messages, modelConfig, currentFile, currentContent, manuscriptFocus, reviewThread,
+  replyOnly = false, reviewStatusOnly: recoveredReviewMode, emit, signal, runControl }) {
   signal?.throwIfAborted();
   const db = getDb();
   const settings = db.prepare('SELECT * FROM settings WHERE user_id = ?').get(user.id);
   if (!modelConfig) throw new HttpError(400, '请先在设置中配置模型');
-  const stylePrompt = activeStylePrompt(getActiveStylePresets(user.id, db));
 
   let agentConfig = {};
   try { agentConfig = JSON.parse(settings?.agent_config || '{}'); } catch { /* 默认 */ }
-  const orchestrationPolicy = collaborationPolicy(agentConfig);
-  agentConfig = { ...agentConfig, graphOrchestration: orchestrationPolicy.enabled };
+  const orchestrationPolicy = collaborationPolicy(replyOnly ? { collaborationTier: 'off' } : agentConfig);
+  agentConfig = { ...agentConfig, replyOnly, graphOrchestration: orchestrationPolicy.enabled };
 
   const redactor = createRedactor([
     modelConfig.apiKey,
@@ -261,7 +250,7 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
   });
 
   const pdir = projectDir(project.id);
-  let latestProjectMemoryPrompt = '';
+  const getProjectMemoryPrompt = () => buildProjectMemoryPrompt(db, project.id);
   const ctx = {
     project,
     user,
@@ -270,6 +259,7 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     workspaceDir: path.join(pdir, '_workspace'),
     chatId,
     signal,
+    get steeringSignal() { return runControl?.steeringSignal; },
     changesetBuffer: [],
     agentConfig,
     currentFile,
@@ -282,10 +272,7 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     shortenedReadPaths: new Set(),
     readShortenVersion: new Map(),
     executionRecovery: requestRuntime.toolRecovery,
-    onMemoryUpdated: () => {
-      latestProjectMemoryPrompt = buildProjectMemoryPrompt(db, project.id);
-      emit({ type: 'memory_updated' });
-    },
+    onMemoryUpdated: () => emit({ type: 'memory_updated' }),
   };
 
   // ---------- Stage 1: Prepare（草稿恢复、历史压缩、记忆与系统提示词） ----------
@@ -309,10 +296,25 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
   }
   const draftRecoveries = draft.recoveries || [];
 
+  // Refresh writing preferences at each author interaction. Model, access
+  // and approval settings remain bound to the run that admitted the work.
+  function readGuidance() {
+    const prefs = db.prepare('SELECT user_id, chinese_support FROM settings WHERE user_id=?').get(user.id) || { user_id: user.id };
+    const stylePrompt = activeStylePrompt(getActiveStylePresets(user.id, db));
+    const skills = skillPromptSection(user.id);
+    const render = createSystemPrompt({
+      project, settings: prefs, agentConfig: ctx.agentConfig, confirmBeforeApply, stylePrompt, skills,
+      orchestrationPolicy, canAskUser: Boolean(runControl?.askUser),
+    });
+    return { render, stylePrompt, skills, chineseSupport: !!prefs.chinese_support };
+  }
+  let guidance = readGuidance();
+  const currentSystem = () => guidance.render(getProjectMemoryPrompt());
   const compressed = await prepareModelContext({
     db, chat, messages, modelConfig, maxTokens: modelConfig.maxTokens, signal, requestRuntime,
-    replayEstimate: messages.length > 1
-      ? estimateReplayContextTokens({ chat, messages, estimateFixedTokens: () => estimateCoordinatorFixedTokens({ project, settings, db }) })
+    replayEstimate: messages.length > 1 || chat.summary
+      ? estimateReplayContextTokens({ chat, messages,
+          estimateFixedTokens: () => estimateCoordinatorFixedTokens(currentSystem(), ctx.agentConfig, orchestrationPolicy) })
       : undefined,
     beforeRequest: requireRunWriteAccess,
     beforePersist: requireRunWriteAccess,
@@ -326,15 +328,8 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     emit({ type: 'status', text: compressed.modelChanged ? '新模型已完成上下文压缩，开始处理本轮任务。' : '已将较早的对话内容压缩为摘要，继续处理本轮任务。' });
   }
 
-  const mcpTools = await getMcpTools(user.id, { signal });
+  const mcpTools = replyOnly ? [] : await getMcpTools(user.id, { signal });
   signal?.throwIfAborted();
-  latestProjectMemoryPrompt = buildProjectMemoryPrompt(db, project.id);
-  const system = buildSystemPrompt({
-    project, settings, agentConfig, confirmBeforeApply, db, projectMemoryPrompt: latestProjectMemoryPrompt, stylePrompt,
-    historySummary: compressed.historySummary || '',
-    orchestrationPolicy,
-    canAskUser: Boolean(runControl?.askUser),
-  });
 
   const runStartedAt = Date.now();
   const messageId = Number(
@@ -342,13 +337,11 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
   );
   runControl?.setMessageId?.(messageId);
 
-  const initialLastUserRow = [...messages].reverse().find((m) => m.role === 'user');
-  const initialUserText = typeof initialLastUserRow?.content === 'string'
-    ? initialLastUserRow.content
-    : (Array.isArray(initialLastUserRow?.content) ? initialLastUserRow.content.map((p) => (p?.type === 'text' ? p.text : '')).join('\n') : '');
-  const reviewStatusOnly = isReviewStatusQuestion(initialUserText);
-  const { piMessages, lastUserText, manuscriptReference } = buildTurnMessages({
+  let authorGoal = stripContextWrappers(extractTextContent(messages.findLast(m => m.role === 'user')?.content));
+  const reviewStatusOnly = !replyOnly && (recoveredReviewMode ?? isReviewStatusQuestion(authorGoal));
+  const { piMessages, lastUserText, manuscriptReference, refreshNote } = buildTurnMessages({
     user, messages, compressedMessages: compressed.messages, modelConfig,
+    userHistory: compressed.userHistory, historySummary: compressed.historySummary,
     currentFile, currentContent, manuscriptFocus, reviewThread,
     draft, draftRecoveries, changesetBuffer: ctx.changesetBuffer, reviewStatusOnly,
   });
@@ -363,15 +356,15 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
   });
   // Only real user input updates this request. The last role=user message
   // may instead be a workflow instruction, a report or a recovery note.
-  const initialRequest = stripContextWrappers(lastUserText);
   const taskReminder = () => {
-    const updates = state.collaborationUserRequest.slice(lastUserText.length);
-    const text = redactor.redactText(initialRequest + updates).trim();
-    const brief = text.length <= 320 ? text : text.slice(0, 140) + ' … ' + text.slice(-176);
-    return brief ? '\n本轮用户请求摘录 ' + JSON.stringify(brief) + '。以完整请求及用户后续更正为准。' : '';
+    const text = redactor.redactText(authorGoal).trim();
+    // Do not splice the start and end of an instruction. The omitted middle
+    // can contain a negation, exception or a limit on what may be changed.
+    if (text.length > 320) return '\n请按上文本轮完整请求和用户的后续更正继续，保留原有范围与限制。';
+    return text ? '\n本轮用户请求摘录 ' + JSON.stringify(text) + '。以完整请求及用户后续更正为准。' : '';
   };
   ctx.onNoProgress = (gate) => state.requestHandoff(gate);
-  ctx.manuscriptTask = () => !!reviewThread || state.reviewStatusOnly || isManuscriptTask(state.collaborationUserRequest);
+  ctx.manuscriptTask = () => !!reviewThread || state.reviewStatusOnly || isManuscriptTask(authorGoal);
 
   if (compressed.modelChanged && compressed.compressed) {
     state.activity('新模型已完成历史上下文压缩，本轮使用该摘要继续。', 'context_compaction');
@@ -389,7 +382,7 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     policy: { ...orchestrationPolicy, allowWebAccess: agentConfig.allowWebAccess },
     requestRuntime,
     signal,
-    task: visibleModelError(lastUserText, redactor.keys),
+    task: redactor.redactText(authorGoal),
     redact: redactor.redactText,
     onChange: (graph) => state.publishCollaboration(graph),
     onStage: (payload) => emit(payload),
@@ -419,35 +412,52 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
   const { collaboration, takeOverSpecialistResources } = createSpecialistRunner({
     state, ctx, db, user, project, settings, agentConfig, confirmBeforeApply, orchestrationPolicy,
     orchestrator, requestRuntime, modelConfig, compressed,
-    projectMemoryPrompt: latestProjectMemoryPrompt,
-    getProjectMemoryPrompt: () => latestProjectMemoryPrompt,
-    stylePrompt, currentFile,
+    getProjectMemoryPrompt,
+    getGuidance: () => guidance, currentFile,
     manuscriptReference, redactor, ensureWriteAccess, emit, signal,
   });
 
-  const piTools = buildCoordinatorTools({
-    ctx, state, orchestrator, collaboration, mcpTools, user, agentConfig,
-    orchestrationPolicy, requestRuntime, redactor, runControl, signal,
-  });
-
-  const takeInputs = async () => {
-    if (signal?.aborted || !runControl?.takeInputs) return [];
-    const inputs = await runControl.takeInputs();
+  const pendingReplay = [];
+  const collectUpdates = async (answer) => {
+    const inputs = await runControl?.takeInputs?.() || [];
+    if (!inputs.length && answer === undefined) return;
+    const updates = inputs.map(input => ({ label: '本轮补充指令', text: extractTextContent(input.content) }));
+    for (const input of inputs) pendingReplay.push({ ...input, [RUN_CONTEXT_ANCHOR]: true });
+    if (answer !== undefined) {
+      updates.push({ label: '用户回答', text: answer });
+      // The SDK delivers tool results before steering. If the author also
+      // wrote while waiting, preserve their actual order in both contexts.
+      if (inputs.length) pendingReplay.push({ role: 'user', content: '[随后回答] ' + answer,
+        timestamp: Date.now(), [RUN_CONTEXT_ANCHOR]: true });
+    }
+    ctx.executionRecovery.reset();
+    requestRuntime.clearIssues();
+    state.discardFinalCandidate();
+    for (const { text, label } of updates) {
+      if (state.reviewStatusOnly && requestsReviewAction(text)) state.reviewStatusOnly = false;
+      const addition = '\n\n' + label + '：' + text;
+      state.collaborationUserRequest += addition;
+      authorGoal += addition;
+    }
+    state.goalVersion++;
+    state.collaborationRevision++;
+    guidance = readGuidance();
+    refreshNote(authorGoal, state.reviewStatusOnly);
+    orchestrator.updateGoal({ task: redactor.redactText(authorGoal), changedPaths: state.changedPaths, reason: '用户要求已更新，重新核对范围和分工' });
     if (inputs.length) {
-      if (state.reviewStatusOnly && inputs.some((input) => requestsReviewAction(input.content))) state.reviewStatusOnly = false;
-      ctx.executionRecovery.reset();
-      state.discardFinalCandidate();
-      for (const input of inputs) {
-        input[RUN_CONTEXT_ANCHOR] = true;
-        state.collaborationUserRequest += '\n\n本轮补充指令：' + (typeof input.content === 'string' ? input.content : JSON.stringify(input.content));
-      }
-      state.collaborationRevision++;
-      state.goalVersion++;
-      collaboration?.invalidate({ includeAnalysis: true, reason: '用户补充要求已更新，重新分析后继续' });
       state.activity(`已接收 ${inputs.length} 条补充指令，将据此调整后续操作。`);
       orchestrator.execution.note('已收到用户补充要求，将据此调整后续执行');
     }
-    return inputs;
+  };
+  const piTools = buildCoordinatorTools({
+    ctx, state, orchestrator, collaboration, mcpTools, user, agentConfig,
+    orchestrationPolicy, requestRuntime, redactor, runControl, signal, receiveAnswer: collectUpdates,
+  });
+
+  const takeInputs = async () => {
+    if (signal?.aborted) return [];
+    await collectUpdates();
+    return pendingReplay.splice(0);
   };
 
   const followUpForCurrentEvidence = async () => {
@@ -488,6 +498,10 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     requestRuntime,
     beforeDispatch: ({ context }) => {
       assertModelAccess();
+      // The SDK copies the initial system string. Rebind at actual dispatch
+      // (including provider retries) after any memory edits or human input.
+      context.systemPrompt = currentSystem();
+      if (state.reviewStatusOnly) context.tools = context.tools?.filter(tool => canAnswerWith(tool.name));
       const { changes } = state.refreshFileEvidence();
       context.messages = withFreshnessNotice(context.messages, changes);
     },
@@ -501,9 +515,8 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
     },
   });
 
-  const { contextWindow, configuredOutput, settings: compactionSettings } = contextCompactionBudget(modelConfig);
-  const hardInputBudget = contextWindow - configuredOutput;
-  const inputBudget = Math.min(hardInputBudget, contextWindow - compactionSettings.reserveTokens);
+  const { fixedTokens } = estimateRequestContext({ systemPrompt: currentSystem(), tools: piTools });
+  const { inputBudget, hardInputBudget } = contextCompactionBudget(modelConfig, modelConfig.maxTokens, fixedTokens);
   const prepareRequestMessages = (list) => pruneContextImages(compactDuplicateReads(list), { maxImages: 4, byteBudget: 512 * 1024 });
 
   const compactBeforeRequest = createRunContextCompactor({
@@ -527,6 +540,7 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
 
   const prepareLiveContext = async (list) => {
     signal?.throwIfAborted();
+    const system = currentSystem();
     const changes = state.latestFileChanges;
     const estimateOutgoing = (candidate) => {
       const context = { systemPrompt: system, messages: withFreshnessNotice(candidate, changes), tools: state.handingOff ? [] : piTools };
@@ -597,6 +611,7 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
   for (;;) {
     state.ctxRetry = false;
     try {
+      const system = currentSystem();
       await runAgentLoopContinue(
         { systemPrompt: system, messages: workMessages, tools: state.handingOff ? [] : piTools },
         {
@@ -694,6 +709,6 @@ export async function runAgent({ user, project, chat, messages, modelConfig, cur
   });
   touchChat(db, chatId);
   emit({ type: 'done', messageId, state: status });
-  const measurement = status === 'completed' ? contextUsage.getMeasurement(compressed.historySummary) : null;
+  const measurement = status === 'completed' ? contextUsage.getMeasurement() : null;
   return { messageId, changeset, status, ...(measurement ? { contextUsage: measurement } : {}) };
 }

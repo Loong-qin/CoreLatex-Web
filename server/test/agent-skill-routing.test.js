@@ -83,8 +83,10 @@ function handleOpenAi(json, res) {
       ? openAiText('已按技能规范给出改写建议。', '本轮尚未执行修改。')
       : openAiToolCall('read_skill', '{"name": "poly-test"}');
   } else if (idxFollow > idxCompile) {
-    // 剧本：跟进任务——按便签的跟进变体直接完成，不重新加载技能
-    out = openAiText('沿用已确立的口径完成跟进调整建议。', '本轮尚未执行修改。');
+    // 历史中只有调用记录，按提示重新读取仍适用的技能。
+    out = hasToolResult
+      ? openAiText('已核对技能说明并给出跟进建议。', '本轮尚未执行修改。')
+      : openAiToolCall('read_skill', '{"name": "poly-test"}');
   } else {
     out = openAiText('编译失败通常是缺包或语法错误。', '本轮尚未执行修改。');
   }
@@ -220,17 +222,19 @@ test('skillRouteHint：学术化请求命中润色技能（CJK 片段交集）�
   const hint = skillRouteHint(user.user.id, '对选中段落进行整体优化，注意学术化表达，避免实际数据的表述');
   assert.match(hint, /【技能路由】/);
   assert.match(hint, /poly-test/);
-  assert.match(hint, /先 read_skill/);
+  assert.match(hint, /完整说明不可见，先用 read_skill/);
   assert.match(hint, /极小改动/, '首次加载变体须附极小任务豁免');
 });
 
-test('skillRouteHint：近期已加载的技能转跟进变体——不要求重载，极小改动豁免保留', async () => {
+test('skillRouteHint：历史技能记录只用于匹配，完整说明不可见时重新核对', async () => {
   const { skillRouteHint } = await import('../src/services/agent/skills.js');
   const follow = skillRouteHint(user.user.id, '注意学术化表达优化', ['poly-test']);
-  assert.match(follow, /已加载并执行过/, '跟进变体应声明近期已加载');
-  assert.match(follow, /不必重新 read_skill/);
-  assert.ok(!/先 read_skill 读取其完整说明/.test(follow), '跟进变体不得再要求首次加载');
-  assert.ok(!/极小改动/.test(follow) || true, '极小改动豁免可只在加载变体出现');
+  assert.match(follow, /poly-test.+完整说明不可见，先用 read_skill/);
+  assert.doesNotMatch(follow, /不必重新 read_skill/);
+  assert.match(follow, /极小改动/);
+  for (const ref of ['> 学术润色', '[用户选中的内容]\n润色论文\n[选中内容结束]', '[用户上传了 1 个附件]\n润色论文.txt']) {
+    assert.equal(skillRouteHint(user.user.id, '仅说明原因\n\n' + ref, ['poly-test']), '');
+  }
 });
 
 test('skillRouteHint：非写作类请求零打扰；停用技能不参与匹配，无匹配时只给通用提醒', async () => {
@@ -286,7 +290,7 @@ test('skillRouteHint：CJK 单片段与拉丁短词不再误命中（匹配收�
     assert.equal(skillRouteHint(user.user.id, '帮我看看 main.tex 的章节组织'), '', 'tex(3字符)不得子串命中 latex');
     // 整词命中仍有效：非机械、含 latex 整词的请求可以路由
     const whole = skillRouteHint(user.user.id, '按 latex 格式规范把这段导言重排一下');
-    assert.ok(!/tex-helper/.test(whole) || /先判断任务体量/.test(whole), '整词命中时提示须先判断任务体量');
+    assert.match(whole, /tex-helper.+按本次改写范围.+极小改动/);
   } finally {
     fs.rmSync(path.join(dataDir, 'skills', String(user.user.id), 'tex-helper'), { recursive: true, force: true });
   }
@@ -302,11 +306,10 @@ test('集成：学术化请求的便签带技能路由提示，模型先 read_sk
   // 便签（生成前最后一条 user 消息）注入了点名提醒
   assert.match(lastRoundNote, /【技能路由】/);
   assert.match(lastRoundNote, /poly-test/);
-  assert.match(lastRoundNote, /先 read_skill/);
-  // 系统提示词技能清单区带改写类任务强化措辞（新任务加载 + 两类豁免）
-  assert.match(lastSystemPrompt, /新任务先 read_skill 加载相关技能/);
-  assert.match(lastSystemPrompt, /极小改动/);
-  assert.match(lastSystemPrompt, /不必重新加载/);
+  assert.match(lastRoundNote, /先用 read_skill/);
+  assert.match(lastSystemPrompt, /成段润色.+完整说明/);
+  assert.match(lastSystemPrompt, /局部修错/);
+  assert.match(lastSystemPrompt, /历史对话仅保留调用记录.+read_skill 重新读取/);
   // 模型真实加载了技能（本测试的 mock 剧本即"按提示行动"）
   const msg = await lastAssistant();
   assert.equal(msg.toolCalls[0].name, 'read_skill');
@@ -314,18 +317,15 @@ test('集成：学术化请求的便签带技能路由提示，模型先 read_sk
   assert.equal(events[events.length - 1].type, 'done');
 });
 
-test('集成：跟进轮便签转跟进变体，模型不重新加载技能', async () => {
+test('集成：跟进轮按需核对原文，历史调用记录不代替技能正文', async () => {
   const events = await readSSE(`${baseUrl}/api/projects/${pubId}/agent/chat`, {
     token: user.token,
     body: { message: '路由跟进：继续把这段学术化表述微调一下，不要使用括号表述' },
   });
-  // 便签（生成前最后一条 user 消息）为跟进变体：声明已加载、不要求重新 read_skill
-  assert.match(lastRoundNote, /已加载并执行过/);
-  assert.match(lastRoundNote, /不必重新 read_skill/);
-  assert.ok(!/先 read_skill 读取其完整说明/.test(lastRoundNote), '跟进轮不得再要求首次加载');
-  // 该剧本模型按跟进变体直接完成：零 read_skill、零工具调用
+  assert.match(lastRoundNote, /poly-test.+完整说明不可见，先用 read_skill/);
+  assert.doesNotMatch(lastRoundNote, /不必重新 read_skill/);
   const msg = await lastAssistant();
-  assert.equal(msg.toolCalls.length, 0, '跟进轮不应重新加载技能');
+  assert.deepEqual(msg.toolCalls.map(tool => [tool.name, tool.input.name]), [['read_skill', 'poly-test']]);
   assert.equal(events[events.length - 1].type, 'done');
 });
 
@@ -360,8 +360,7 @@ test('明确制图或改图时提示数据来源、可复现图源与预览，�
 
   const name = createSkill(account, 'paper-figures', '科研制图与 matplotlib 图稿');
   assert.match(skillRouteHint(account, newFigure), /paper-figures.+read_skill/);
-  assert.match(skillRouteHint(account, newFigure, [name]), /已载入的制图技能「paper-figures」可沿用/);
-  assert.doesNotMatch(skillRouteHint(account, newFigure, [name]), /read_skill/);
+  assert.match(skillRouteHint(account, newFigure, [name]), /此前用过的制图技能「paper-figures」若仍适用，用 read_skill/);
   setSkillEnabled(account, name, false);
   assert.doesNotMatch(skillRouteHint(account, newFigure), /paper-figures/);
 });

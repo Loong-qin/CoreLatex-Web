@@ -527,7 +527,8 @@ test('single-file edits use incremental review by default and deep still request
     t.diagnostic(JSON.stringify({ fixture: 'single-file-edit', tier, requests, coordinatorRequests, workerRequests: requests - coordinatorRequests, repairCycles: ledger.repair.used }));
     assert.ok(ledger.requests.some(request => request.owner.startsWith('reviewer-')));
     const reviewer = payloads.map(assignment).find(job => job?.assignment.role === 'reviewer');
-    assert.ok(reviewer.taskContract.priorUserRequirements.some(item => item.text.includes('保留文件范围')));
+    assert.match(reviewer.taskContract.userGoal, /保留文件范围/);
+    assert.ok(!reviewer.taskContract.priorUserRequirements.some(item => item.text.includes('保留文件范围')));
   }
 });
 

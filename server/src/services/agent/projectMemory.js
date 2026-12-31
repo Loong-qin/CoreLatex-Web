@@ -204,52 +204,45 @@ export function deleteProjectMemory(db, { projectId, memoryId }) {
   return { deleted: true, id };
 }
 
-/**
- * 将项目级结构化记忆渲染为稳定的系统提示词段落（置于项目动态文件列表前以利于提示缓存）。
- * 置顶条目优先，严格受 maxChars 预算约束；若超出则提示模型按需调用 read_project_memory。
- */
+// Keep pins first. Within each tier, a stream of recent facts must not
+// evict writing constraints. Ties retain the query's most-recent-first order.
+export function prioritizeProjectMemories(items) {
+  const priority = item => (item.pinned ? 2 : 0) + (item.category === 'constraint' ? 1 : 0);
+  return [...items].sort((a, b) => priority(b) - priority(a));
+}
+
 export function buildProjectMemoryPrompt(db, projectId, { maxChars = DEFAULT_MEMORY_PROMPT_CHARS } = {}) {
   if (!db || !projectId) return '';
-  const items = listProjectMemories(db, projectId);
+  const items = prioritizeProjectMemories(listProjectMemories(db, projectId));
   if (!items.length) return '';
 
-  const header = [
-    '## 项目级共享记忆（跨会话参考，不替代实时读取与文件核对）',
-    '以下条目由作者或 CoreAgent 沉淀，适用于当前项目的全部会话，每条以 `[#id]` 标识。若与当前项目源文件冲突，或项目进展使某条目过时/被新约定替代，以项目实际文件内容与最新共识为准，并直接传入对应 `id` 调用 `save_project_memory` 原地更新（支持修改标题、分类与内容）或 `action="delete"` 清理；涉及修改作者置顶条目时先确认或明确说明。',
-  ].join('\n');
+  const header = '## 项目级共享记忆\n沿用仍适用的约定。当前稿件的事实以最新原文为准。';
 
-  const budget = Math.max(600, Number(maxChars) || DEFAULT_MEMORY_PROMPT_CHARS);
-  const selected = [];
+  const budget = Math.max(0, Math.floor(Number(maxChars) || 0));
+  const sections = new Map();
+  let omitted = 0;
   let used = header.length;
-
+  const notice = count => '（有 ' + count + ' 条项目记忆未展开，按需用 `read_project_memory` 按分类或关键词核对，写作约束类别为 constraint。）';
+  const reserve = notice(items.length).length + 2;
+  if (header.length + reserve > budget) return notice(items.length).length <= budget ? notice(items.length) : '';
   for (const item of items) {
     const compactContent = item.content.replace(/\n+/g, ' / ');
     const srcLabel = item.source === 'agent' ? 'CoreAgent' : '作者';
     const line = `- [#${item.seq}]${item.pinned ? ' [置顶]' : ''} **${item.title}**（${srcLabel}）：${compactContent}`;
-    const overhead = line.length + 32; // 给分类小标题留余量
-    if (used + overhead > budget && selected.length > 0) break;
-    selected.push({ ...item, line });
-    used += line.length + 1;
-  }
-
-  const byCategory = new Map();
-  for (const cat of MEMORY_CATEGORIES) byCategory.set(cat.id, []);
-  for (const item of selected) {
-    const list = byCategory.get(item.category) || byCategory.get('fact');
-    list.push(item.line);
-  }
-
-  const sections = [header];
-  for (const cat of MEMORY_CATEGORIES) {
-    const lines = byCategory.get(cat.id);
-    if (lines?.length) {
-      sections.push(`### ${cat.label}\n${lines.join('\n')}`);
+    const label = item.categoryLabel;
+    const heading = '### ' + label;
+    const cost = line.length + 1 + (sections.has(label) ? 0 : heading.length + 2);
+    // Never send a cut-off prohibition. A long entry may not fit while the
+    // remaining shorter rules still do.
+    if (used + cost + reserve > budget) {
+      omitted++;
+      continue;
     }
+    if (!sections.has(label)) sections.set(label, [heading]);
+    sections.get(label).push(line);
+    used += cost;
   }
-
-  const omitted = items.length - selected.length;
-  if (omitted > 0) {
-    sections.push(`（另有 ${omitted} 条较早项目记忆未展开，如需核查完整列表可调用 \`read_project_memory\`。）`);
-  }
-  return sections.join('\n\n');
+  const parts = [header, ...Array.from(sections.values(), lines => lines.join('\n'))];
+  if (omitted) parts.push(notice(omitted));
+  return parts.join('\n\n');
 }

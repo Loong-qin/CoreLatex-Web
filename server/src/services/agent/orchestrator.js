@@ -30,6 +30,7 @@ export function createOrchestrator({ policy, requestRuntime, signal, onChange = 
   let manual = false;
   let taskGraph = null;
   let collaboration = null;
+  let reusableRoles = null;
   const automaticTasks = new Map();
 
   const stage = createStageEngine({
@@ -144,11 +145,23 @@ export function createOrchestrator({ policy, requestRuntime, signal, onChange = 
     stage,
     snapshot,
 
+    // A goal change comes only from the run controller, never from plan_task_graph.
+    // Keep the execution log, current draft checks and model accounting intact.
+    updateGoal({ task, reason = '用户已更新要求，按最新范围继续', changedPaths }) {
+      return batch(() => {
+        followups = 0;
+        taskGraph?.updateGoal({ reason, automatic: !manual });
+        automaticTasks.clear();
+        manual = false;
+        workflow.updateGoal({ task, reason, changedPaths });
+      });
+    },
+
     plan(input) {
       const error = validateWorkflowPlan(input);
       if (error) return { error };
       return batch(() => {
-        const agents = collaboration?.plan(input);
+        const agents = collaboration?.plan({ ...input, automatic: false });
         if (agents?.error) return agents;
         const val = workflow.plan({ ...input, automatic: false });
         return {
@@ -191,7 +204,7 @@ export function createOrchestrator({ policy, requestRuntime, signal, onChange = 
               return { error: '轻量协作只允许一个增量审阅任务；更大分工请在设置中选择 full 或 deep' };
             }
             const res = taskGraph.plan(input);
-            if (!res.error) manual = true;
+            if (!res.error) { manual = true; reusableRoles = null; }
             return res;
           }
 
@@ -201,21 +214,27 @@ export function createOrchestrator({ policy, requestRuntime, signal, onChange = 
           }
           if (!roles.length) {
             if (input.automatic) return { planned: true, next: 'direct', taskIds: [] };
-            if (taskGraph.snapshot().nodes.some((n) => n.role !== 'coordinator' && n.report?.verdict !== 'pass')) {
-              return { error: '当前仍有未完成的专项任务，不能直接清空任务计划' };
-            }
-            manual = true;
-            publish();
-            return { planned: true, next: 'direct', taskIds: [] };
+            const res = taskGraph.plan({ scenario: input.scenario, summary: input.summary, tasks: [] }, { direct: true });
+            if (!res.error) { manual = true; reusableRoles = null; }
+            return res;
           }
           const compiled = compileAgentShorthand(input);
           if (compiled.error) return { error: compiled.error };
           const res = taskGraph.plan({ scenario: input.scenario, summary: input.summary, tasks: compiled.tasks }, { allowUnscoped: true });
-          if (!res.error && !input.automatic) manual = true;
+          if (!res.error && !input.automatic) {
+            manual = true;
+            // After a question, an explicit request to run the same generic
+            // roles is safe. Custom briefs and scopes need a fresh plan.
+            reusableRoles = !input.assignments && !input.sourcePaths?.length ? [...roles] : null;
+          }
           return res;
         },
 
         async execute(input = { phase: 'all' }) {
+          if (!manual && reusableRoles) {
+            const planned = collaboration.plan({ scenario: workflow.snapshot().scenario, agents: reusableRoles });
+            if (planned.error) return planned;
+          }
           return taskGraph.execute(input);
         },
 
@@ -245,13 +264,14 @@ export function createOrchestrator({ policy, requestRuntime, signal, onChange = 
             if (changedPaths.length) {
               add('reviewer', 'reviewer', changedPaths, DEFAULT_ROLE_OBJECTIVES.reviewer, deps);
             }
-            if (verifyCompilation && policy.tier !== 'lite') {
+            if ((verifyCompilation || taskGraph.requiresReview('verifier')) && policy.tier !== 'lite') {
               add('verifier', 'verifier', changedPaths.length ? changedPaths : scope, DEFAULT_ROLE_OBJECTIVES.verifier, deps);
             }
           }
           if (!next.size) return { automatic: true, executed: false, ready: true, reports: [] };
-          const planned = taskGraph.plan({ scenario, summary, tasks: [...next.values()] });
+          const planned = taskGraph.plan({ scenario, summary, tasks: [...next.values()] }, { automatic: true });
           if (planned.error) return { ...planned, automatic: true, executed: false, ready: false };
+          reusableRoles = null;
           automaticTasks.clear();
           for (const [id, item] of next) automaticTasks.set(id, item);
           const before = taskGraph.snapshot().executions;

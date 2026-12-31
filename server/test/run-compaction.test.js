@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { retainVisibleReadPermissions } from '../src/services/agent/readContext.js';
-import { createRunContextCompactor, REPLAYED_CONTEXT_MESSAGE, retainRunContextPrefix,
+import { createRunContextCompactor, REPLAYED_CONTEXT_MESSAGE, retainContextForRetry,
   RUN_CONTEXT_ANCHOR, shortenOversizedToolResults } from '../src/services/agent/runCompaction.js';
 import { estimateRequestContext } from '../src/services/agent/tokenEstimation.js';
 
@@ -46,7 +46,7 @@ test('at the input threshold old complete tool groups become a rolling summary',
   assert.equal(completed[0].beforeTokens, before.usedTokens);
   assert.ok(completed[0].afterTokens < before.usedTokens);
   assert.deepEqual(messages.slice(2), [...answer, steering, ...latest]);
-  assert.deepEqual(retainRunContextPrefix(messages.slice(0, -2), task, latest[1]), messages.slice(0, -2));
+  assert.deepEqual(retainContextForRetry(messages, task), messages);
 
   const lastBatch = toolBatch('third', 'new tool evidence '.repeat(1500));
   messages.push(...lastBatch);
@@ -54,7 +54,9 @@ test('at the input threshold old complete tool groups become a rolling summary',
   assert.equal(summaries[1].priorSummary, saved[0]);
   assert.deepEqual(summaries[1].messages, latest);
   assert.deepEqual(messages.slice(-2), lastBatch);
-  assert.equal(messages.filter(message => typeof message.content === 'string' && message.content.includes('【本轮工作摘要】')).length, 1);
+  const summariesInContext = messages.filter(m => m.content?.[0]?.text?.includes('【本轮工作摘要】'));
+  assert.equal(summariesInContext.length, 1);
+  assert.equal(summariesInContext[0].role, 'assistant');
 });
 
 test('older replay is compressed for this request without saving it as new work', async () => {
@@ -67,8 +69,11 @@ test('older replay is compressed for this request without saving it as new work'
     return 'Earlier established facts.';
   });
   assert.equal(await compact(messages, estimate, before), true);
-  assert.match(messages[0].content, /较早对话摘要/);
-  assert.equal(messages[1], task);
+  assert.equal(messages[0].role, 'user');
+  assert.equal(messages[0][RUN_CONTEXT_ANCHOR], 'history');
+  assert.equal(messages[1].role, 'assistant');
+  assert.match(messages[1].content[0].text, /较早对话摘要/);
+  assert.equal(messages[2], task);
   assert.deepEqual(saved, []);
   assert.equal(completed[0].kind, 'history');
 });

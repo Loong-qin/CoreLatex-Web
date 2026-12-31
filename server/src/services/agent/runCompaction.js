@@ -1,6 +1,48 @@
+import { replayedMessageContent, selectUserHistory, userHistoryBudget } from './chatRunHistory.js';
+import { estimateRequestContext } from './tokenEstimation.js';
+
 export const RUN_CONTEXT_ANCHOR = Symbol('run context anchor');
 export const REPLAYED_CONTEXT_MESSAGE = Symbol('replayed context message');
 const RUN_SUMMARY = Symbol('run context summary');
+
+const ZERO_USAGE = {
+  input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+export function replayAssistant(text, model = 'summary') {
+  return { role: 'assistant', content: [{ type: 'text', text }], api: 'openai-completions',
+    provider: 'corelatex-history', model, usage: ZERO_USAGE, stopReason: 'stop' };
+}
+
+// Keep quotations separate from model-written summaries. A summary must
+// never become part of the system prompt, nor be selected as a user goal.
+export function historyPrelude({ historySummary, userHistory }) {
+  if (!historySummary && !userHistory) return [];
+  const intro = {
+    role: 'user', [RUN_CONTEXT_ANCHOR]: 'history', [REPLAYED_CONTEXT_MESSAGE]: 'reference',
+    content: '【较早对话，仅供接续】' + (userHistory
+      ? '用户原话摘录按时间排列。仅延续仍适用的约定，以后续更正为准。\n' + userHistory
+      : '下方是模型整理的历史摘要。'),
+  };
+  if (!historySummary) return [intro];
+  return [intro, { role: 'assistant', [REPLAYED_CONTEXT_MESSAGE]: 'summary',
+    content: '【历史对话摘要】\n' + historySummary }];
+}
+
+export function historyReplayTokens({ historySummary, userHistory, messages }) {
+  const replay = historyPrelude({ historySummary, userHistory });
+  for (const message of messages) replay.push({ content: replayedMessageContent(message) });
+  const { usedTokens, fixedTokens } = estimateRequestContext({ messages: replay });
+  return usedTokens - fixedTokens;
+}
+
+function replayEvidence(messages, maxTokens) {
+  // Only include actual earlier user turns. Workflow notices and tool
+  // results are not author instructions, even when sent with role=user.
+  const rows = messages.filter(m => m[REPLAYED_CONTEXT_MESSAGE] === true && m.role === 'user' && !m[RUN_CONTEXT_ANCHOR]);
+  return rows.length ? historyPrelude({ userHistory: selectUserHistory(rows, { maxTokens }) }) : [];
+}
 
 function messageGroups(messages) {
   const groups = [];
@@ -20,8 +62,22 @@ function keepGroup(group, taskAnchor) {
     (message.role === 'toolResult' && message.toolName === 'ask_user'));
 }
 
-export function retainRunContextPrefix(messages, taskAnchor, latestResult) {
-  return messageGroups(messages).filter(group => keepGroup(group, taskAnchor) || group.includes(latestResult)).flat();
+// Providers can reject a request despite a lower local estimate. Cut only
+// between whole exchanges. There may be a long sequence of tool batches
+// after the last user message, with no user boundary to cut at.
+export function retainContextForRetry(messages, taskAnchor) {
+  const groups = messageGroups(messages);
+  const latest = groups.findLastIndex(group => group.some(m => m.role === 'toolResult'));
+  const boundary = Math.floor(groups.length / 2);
+  const kept = [];
+  const removed = [];
+  for (const [index, group] of groups.entries()) {
+    if (index >= boundary || index === latest || keepGroup(group, taskAnchor)) kept.push(...group);
+    else removed.push(...group);
+  }
+  const before = kept.findIndex(m => m[RUN_CONTEXT_ANCHOR] !== 'history');
+  kept.splice(before < 0 ? kept.length : before, 0, ...replayEvidence(removed));
+  return kept;
 }
 
 export function condenseToolResult(message, head, tail) {
@@ -77,12 +133,8 @@ export function shortenOversizedToolResults(messages, hardInputBudget, usage, es
 }
 
 function summaryMessage(summary, kind) {
-  return {
-    role: 'user', timestamp: Date.now(), [RUN_SUMMARY]: kind,
-    content: (kind === 'history' ? '【较早对话摘要】' : '【本轮工作摘要】') +
-      '以下内容是较早工作及工具结果的回顾。依据保留的用户要求和系统约束判断授权。' +
-      '编辑前须核对当前上下文中的文件原文，缺少原文时请重新读取。\n' + summary,
-  };
+  const title = kind === 'history' ? '【较早对话摘要】' : '【本轮工作摘要】';
+  return { ...replayAssistant(title + '\n' + summary), timestamp: Date.now(), [RUN_SUMMARY]: kind };
 }
 
 export function createRunContextCompactor({ inputBudget, summarize, checkActive, save, onStart, onCompacted, onFailure }) {
@@ -105,8 +157,13 @@ export function createRunContextCompactor({ inputBudget, summarize, checkActive,
     const omitted = new Set(removable);
     const priorPosition = groups.findIndex(group => group[0][RUN_SUMMARY] === kind);
     const insertAt = priorPosition >= 0 ? priorPosition : groups.indexOf(removable[0]);
+    const source = removable.flat();
+    const retained = replayed ? replayEvidence(source, userHistoryBudget(inputBudget)) : [];
+    if (insertAt === 0 && !retained.length) {
+      retained.push({ role: 'user', timestamp: 0, [RUN_CONTEXT_ANCHOR]: 'history', content: '【较早对话，仅供接续】' });
+    }
     const withSummary = text => groups.flatMap((group, index) => {
-      if (index === insertAt) return [summaryMessage(text, kind)];
+      if (index === insertAt) return [...retained, summaryMessage(text, kind)];
       return omitted.has(group) ? [] : group;
     });
     const reclaimable = before.rawTokens - estimate(withSummary('')).rawTokens;
@@ -117,7 +174,7 @@ export function createRunContextCompactor({ inputBudget, summarize, checkActive,
     let nextSummary, reduced, after;
     try {
       onStart(kind);
-      nextSummary = await summarize({ messages: removable.flat(), priorSummary: summaries[kind], outputLimit });
+      nextSummary = await summarize({ messages: source, priorSummary: summaries[kind], outputLimit });
       checkActive();
       if (!nextSummary?.trim()) throw new Error('工作上下文摘要为空');
       reduced = withSummary(nextSummary);
@@ -144,10 +201,11 @@ export function createRunContextCompactor({ inputBudget, summarize, checkActive,
 
   return async function compactBeforeRequest(messages, estimate, before) {
     checkActive();
-    const work = await compact(messages, estimate, before, 'work');
+    // Prefer compressing older replay over the live investigation. Preserve
+    // the latest complete call/result batch and all author replies.
+    const history = await compact(messages, estimate, before, 'history');
     checkActive();
-    // Replay already has its own durable storage and cutoff.
-    const history = await compact(messages, estimate, work ? estimate(messages) : before, 'history');
+    const work = await compact(messages, estimate, history ? estimate(messages) : before, 'work');
     return work || history;
   };
 }

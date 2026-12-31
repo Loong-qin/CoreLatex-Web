@@ -25,13 +25,15 @@ function isCollateral(value) {
   return collateral.test(key) || reviewMaterial.test(key);
 }
 
-function sideDocument(file, paperTask, main) {
+function sideDocument(file, paperTask, main, existingInput = false) {
   const name = path.posix.normalize(String(file || '').normalize('NFKC').replaceAll('\\', '/'));
   if (isCollateral(name)) return true;
   if (name === main) return false;
   if (/(?:^|\/)(?:fig(?:ure)?s?|plots?|images?|data|图表|图片)\/.+\.(?:pdf|txt|tex)$/i.test(name)) return false;
   if (genericLetter.test(path.posix.basename(name))) return true;
-  return paperTask && (standalone.test(name) || separateReport.test(path.posix.basename(name)));
+  // An existing text source can itself be the manuscript. An extension is
+  // useful for detecting a new deliverable, not for classifying its prose.
+  return paperTask && (separateReport.test(path.posix.basename(name)) || (!existingInput && standalone.test(name)));
 }
 
 export function letterScopeError(content) {
@@ -45,7 +47,8 @@ function scopeError() {
 export function manuscriptScopeError(tool, input, ctx) {
   const paperTask = ctx.manuscriptTask?.() === true;
   const main = ctx.project?.main_file || ctx.project?.mainFile || 'main.tex';
-  const outside = file => sideDocument(file, paperTask, main);
+  const outside = file => sideDocument(file, paperTask, main,
+    (tool === 'edit_file' || tool === 'write_file' || tool === 'run_parallel_edits') && ctx.reads?.has(file));
   let blocked = false;
   if (tool === 'save_project_memory') {
     blocked = paperTask || isCollateral(String(input.title || '')) || letterText.test(String(input.content || ''));

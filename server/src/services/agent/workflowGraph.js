@@ -73,6 +73,7 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
   let lastLayoutGap = null;
   let planned = false, contextRead = false, sourceRead = false, diagnosticReadOnly = false;
   let needsContext = false, needsSources = false, needsCompile = false, needsDiagnosis = false;
+  let recompileAfterEffects = false;
   const declaredSources = new Set(), workspaceSourcesRead = new Set();
   const hasSourceBody = () => sourceRead || workspaceSourcesRead.size > 0;
   let revision = 0, compiledRevision = -1, compileFailed = false, compileAttempted = false, compileStale = false, corrections = 0;
@@ -117,8 +118,28 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
       : name === 'compile_and_preview' ? 'verify' : 'edit';
 
   publish();
-  return {
+  const api = {
     snapshot,
+    updateGoal({ task: nextTask, reason, changedPaths }) {
+      // Retire route choices, never the real draft, compile failures, stale
+      // inputs, or side effects that still call for verification. Source
+      // evidence for an earlier question cannot satisfy a new source request.
+      const hasChanges = changedPaths ? changedPaths.length > 0 : revision > 0;
+      task = nextTask;
+      corrections = 0;
+      lastLayoutGap = null;
+      needsContext &&= hasChanges;
+      needsSources &&= hasChanges && !hasSourceBody();
+      needsCompile = recompileAfterEffects || (hasChanges && needsCompile);
+      needsDiagnosis = false;
+      diagnosticReadOnly = false;
+      sourceRead = false;
+      declaredSources.clear();
+      workspaceSourcesRead.clear();
+      Object.assign(node('research'), { status: 'pending', detail: '' });
+      Object.assign(node('deliver'), { status: 'pending', detail: '' });
+      return api.plan({ scenario: hasChanges ? 'edit' : 'answer', summary: reason, automatic: true });
+    },
     invalidateFileEvidence(paths) {
       if (!paths.length) return;
       contextRead = false;
@@ -163,7 +184,7 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
       needsSources ||= scenario === 'research' || sources === true;
       needsCompile ||= scenario === 'compile';
       needsDiagnosis ||= scenario === 'diagnose';
-      diagnosticReadOnly = scenario === 'diagnose' && !automatic;
+      diagnosticReadOnly ||= scenario === 'diagnose' && !automatic;
       for (const file of sourcePaths) declaredSources.add(sourcePath(file));
       graph.scenario = scenario; graph.label = SCENARIOS[scenario]; graph.detail = clean(summary);
       Object.assign(node('plan'), { status: 'completed', detail: clean(summary) });
@@ -250,7 +271,7 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
       // wrapper fingerprints may preserve proof after a read-only check;
       // command output and successful exit status are never proof of no writes.
       if (compilationToolInvoked && toolInvalidatesCompilation(name, executionEffects)) {
-        if (compiledRevision >= 0) needsCompile = true;
+        if (compiledRevision >= 0) { needsCompile = true; recompileAfterEffects = true; }
         revision++;
       }
       if (name === 'compile_and_preview') {
@@ -285,6 +306,7 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
           graph.detail = item.detail;
         } else if (status === 'succeeded') {
           compileBlock = null; compileStale = false;
+          recompileAfterEffects = false;
           compiledRevision = revision; item.status = 'completed';
           item.detail = typed?.previewStatus && typed.previewStatus !== 'succeeded' || typed?.stage === 'preview' && !succeeded
             ? '最新项目/暂存版本已编译成功；页面预览未完成，不能将预览问题当作正文编译错误。'
@@ -380,4 +402,5 @@ export function createWorkflowGraph({ onChange = () => {}, allowWebAccess = true
       publish();
     },
   };
+  return api;
 }

@@ -513,7 +513,11 @@ async function sendRecoveryPrompt(text) {
   const clean = String(text || '').trim();
   if (!targetProject || !clean || agent.streaming || agent.resetting || agent.compacting || store.readOnly) return;
   const sameEditor = editorRuntime.filePath === store.activeFile && editorRuntime.projectId === targetProject;
+  // Only the server can restore the original task. The visible row of a
+  // selection action contains a short caption and may be followed by answers.
+  const original = orderedMessages.value.findLast(m => m.role === 'user' && !m.inputKind);
   await agent.sendMessage(targetProject, clean, {
+    recoverFrom: Number.isSafeInteger(original?.id) ? original.id : undefined,
     currentFile: store.activeFile,
     currentContent: editorRuntime.view && !sameEditor ? undefined : truncateContext(editorRuntime.getDocText(), 12000),
     manuscriptFocus: sameEditor ? editorManuscriptFocus(editorRuntime.view, null) : null,

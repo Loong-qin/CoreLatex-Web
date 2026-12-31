@@ -205,7 +205,7 @@ test('manual context compaction uses the specified model without changing the ac
   const { data: { chatId } } = await call(project, 'GET', '/chat');
   const insert = db.prepare('INSERT INTO chat_messages(chat_id, role, content) VALUES(?,?,?)');
   insert.run(chatId, 'user', 'Previous question');
-  insert.run(chatId, 'assistant', 'Previous answer');
+  insert.run(chatId, 'assistant', 'Previous answer. '.repeat(80));
   insert.run(chatId, 'user', 'Current question');
   const result = await call(project, 'POST', '/agent/context/compact', { modelId: 'alpha', reasoningEffort: 'low' });
   assert.equal(result.status, 200);

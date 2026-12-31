@@ -16,7 +16,7 @@ const content = ref(null);
 const compactHelpId = 'agent-context-compact-' + useId();
 const isCompacted = computed(() => props.usage?.basis === 'compacted' && props.usage?.estimated === true);
 const readingLabel = computed(() => isCompacted.value ? '压缩后预估占用' : '最近一次实测占用');
-const readingDescription = computed(() => isCompacted.value ? '基于压缩摘要与剩余对话的预估占用' : '最近一次有实测数据的已完成请求');
+const readingDescription = computed(() => isCompacted.value ? '按系统提示、工具、摘要、原话摘录和剩余对话估算' : '最近一次有实测数据的已完成请求');
 const emptyLabel = '暂无实测占用数据';
 const percent = computed(() => props.usage ? props.usage.usedTokens / props.usage.maxTokens * 100 : null);
 const fillPercent = computed(() => percent.value == null ? null : Math.min(100, percent.value));
@@ -83,8 +83,8 @@ function compact() {
         </dl>
       </template>
       <p v-else class="context-reading">{{ emptyLabel }}</p>
-      <p v-if="hasSummary || usage?.hasSummary" class="context-summary-badge">已保留较早对话摘要（后续请求自动沿用）</p>
-      <p :id="compactHelpId" class="context-help">{{ disabledReason || '压缩会将较早的对话整理成摘要。' }}</p>
+      <p v-if="hasSummary || usage?.hasSummary" class="context-summary-badge">已保留较早对话摘要。系统规则和当前项目设置会单独加载。</p>
+      <p :id="compactHelpId" class="context-help">{{ disabledReason || '压缩会保留最近一轮，整理较早的对话并按空间附上用户原话。长期约定可在项目记忆中置顶。' }}</p>
       <button type="button" class="context-compact" :disabled="!!disabledReason || compacting"
         :aria-describedby="compactHelpId" @click="compact">
         {{ compacting ? '正在压缩…' : '压缩上下文' }}

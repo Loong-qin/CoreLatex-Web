@@ -52,7 +52,8 @@ async function seed() {
   hold = false; fail = false;
   await call('DELETE', '/chat');
   const chat = db.prepare('SELECT * FROM chats WHERE project_id=? AND user_id=?').get(project.id, owner.user.id);
-  for (const [role, content] of [['user', 'Old constraints '.repeat(100)], ['assistant', 'Old work'], ['user', 'Current request'], ['assistant', 'Current result']]) {
+  // Leave enough assistant history to reclaim space after retaining the user's words.
+  for (const [role, content] of [['user', 'Old constraints '.repeat(100)], ['assistant', 'Old work '.repeat(150)], ['user', 'Current request'], ['assistant', 'Current result']]) {
     db.prepare('INSERT INTO chat_messages(chat_id,role,content) VALUES(?,?,?)').run(chat.id, role, content);
   }
   const snapshot = { runId: 'previous-completed-turn', usedTokens: 70000, maxTokens: model.contextLength, fixedTokens: 2000,
@@ -86,6 +87,18 @@ test('manual compaction preserves messages and updates compacted context usage w
   assert.equal(loaded.data.messages.length, 4);
 });
 
+test('manual compaction skips a paid summary when keeping the author’s words already fills the prefix', async () => {
+  const chat = await seed(), before = calls;
+  db.prepare("UPDATE chat_messages SET content='ok' WHERE chat_id=? AND role='assistant'").run(chat.id);
+  const usage = (await call('GET', '/chat')).data.contextUsage;
+  const result = await call('POST', '/agent/context/compact', { modelId: model.id });
+  assert.equal(result.status, 200);
+  assert.equal(result.data.compressed, false);
+  assert.deepEqual(result.data.contextUsage, usage);
+  assert.equal(calls, before);
+  assert.equal(db.prepare('SELECT summary_msg_id id FROM chats WHERE id=?').get(chat.id).id, 0);
+});
+
 test('a failed summary preserves history and its measurement but still accounts for its reported usage', async () => {
   const chat = await seed(); fail = true;
   const before = db.prepare('SELECT * FROM chats WHERE id=?').get(chat.id);
@@ -97,7 +110,7 @@ test('a failed summary preserves history and its measurement but still accounts 
   assert.equal(db.prepare('SELECT input_tokens n FROM ai_usage WHERE chat_id=? ORDER BY id DESC LIMIT 1').get(chat.id).n, 100);
 });
 
-test('compaction holds the run admission lock, and clearing cancels it before resetting context', async () => {
+test('compaction holds the run admission lock, and clearing cancels it before resetting context', { timeout: 10000 }, async () => {
   await seed(); hold = true;
   const started = new Promise(resolve => entered = resolve);
   const pending = call('POST', '/agent/context/compact', { modelId: model.id });

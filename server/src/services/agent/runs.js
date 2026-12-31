@@ -80,7 +80,7 @@ export function createRun({ projectId, chatId, userId, runId }) {
     throw err;
   }
   let finish;
-  const run = { id, chatId, userId, projectId, controller: new AbortController(), listeners: new Set(), question: null,
+  const run = { id, chatId, userId, projectId, controller: new AbortController(), steering: new AbortController(), listeners: new Set(), question: null,
     finished: new Promise((resolve) => { finish = resolve; }), finish, done: null, acceptingInputs: true };
   afterWorkAdmissionCommit(db, () => liveRuns.set(id, run));
   run.emit = (event) => {
@@ -93,6 +93,9 @@ export function createRun({ projectId, chatId, userId, runId }) {
   };
   run.control = {
     id,
+    // Invalidates work planned before an accepted instruction. The main
+    // run stays alive to consume the queue and plan the next response.
+    get steeringSignal() { return run.steering.signal; },
     setMessageId(messageId) {
       const value = Number(messageId);
       if (!Number.isSafeInteger(value) || value <= 0) throw new Error('Invalid assistant message ID');
@@ -112,7 +115,10 @@ export function createRun({ projectId, chatId, userId, runId }) {
         if (rows.length) getDb().prepare('UPDATE agent_run_inputs SET consumed = 1 WHERE run_id = ? AND consumed = 0').run(id);
         return rows;
       })();
-      if (rows.length) publish(run, { type: 'input_consumed', inputIds: rows.map((r) => r.id) });
+      if (rows.length) {
+        run.steering = new AbortController();
+        publish(run, { type: 'input_consumed', inputIds: rows.map((r) => r.id) });
+      }
       return rows.map((r) => ({ role: 'user', content: r.content, timestamp: r.timestamp }));
     },
     async askUser({ question, options }) {
@@ -237,6 +243,7 @@ export function queueRunInput(runId, message) {
     publish(run, { type: 'input', message: content, inputText: content, queued: true, inputId, chatMessageId,
       inputKind: 'steering', parentMessageId: row.message_id || null, consumed: false });
   })();
+  run.steering.abort(new DOMException('用户更新了任务要求', 'AbortError'));
   return runSnapshot(runId);
 }
 

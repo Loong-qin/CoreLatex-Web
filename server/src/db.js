@@ -213,6 +213,7 @@ CREATE TABLE IF NOT EXISTS agent_drafts (
   published_version INTEGER NOT NULL DEFAULT 0,
   changeset_id INTEGER,
   review_fingerprint TEXT,
+  requires_confirmation INTEGER NOT NULL DEFAULT 0,
   files_json TEXT NOT NULL DEFAULT '[]',
   state TEXT NOT NULL DEFAULT 'active',
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -371,6 +372,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_active_chat ON agent_runs(chat_
       d.prepare('INSERT INTO agent_run_events(run_id,seq,event) VALUES(?,?,?)').run(row.id, seq + 1, JSON.stringify({ type: 'done', runId: row.id, seq: seq + 1, state: 'interrupted' }));
     }
   })();
+  if (!d.prepare('PRAGMA table_info(agent_drafts)').all().some((c) => c.name === 'requires_confirmation')) {
+    d.exec('ALTER TABLE agent_drafts ADD COLUMN requires_confirmation INTEGER NOT NULL DEFAULT 0');
+  }
   if (!d.prepare('PRAGMA table_info(changeset_files)').all().some((c) => c.name === 'content_encoding')) {
     d.exec("ALTER TABLE changeset_files ADD COLUMN content_encoding TEXT NOT NULL DEFAULT 'utf8'");
   }
@@ -475,6 +479,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_active_chat ON agent_runs(chat_
   } catch { /* 列已存在 */ }
   if (!d.prepare('PRAGMA table_info(chat_messages)').all().some((c) => c.name === 'run_context_summary')) {
     d.exec("ALTER TABLE chat_messages ADD COLUMN run_context_summary TEXT NOT NULL DEFAULT ''");
+  }
+  if (!d.prepare('PRAGMA table_info(chat_messages)').all().some((c) => c.name === 'task_context')) {
+    d.exec("ALTER TABLE chat_messages ADD COLUMN task_context TEXT NOT NULL DEFAULT '{}'");
   }
   // 轻量迁移：支持单项目多会话排序与置顶
   if (!d.prepare('PRAGMA table_info(chats)').all().some((c) => c.name === 'updated_at')) {

@@ -1,7 +1,8 @@
 import { applyChangeset, filterMeaningfulChanges, getChangeset } from './changesets.js';
 import { pruneContextImages } from './contextImages.js';
 import { scanFileChanges } from './fileState.js';
-import { condenseToolResult, retainRunContextPrefix } from './runCompaction.js';
+import { condenseToolResult, retainContextForRetry } from './runCompaction.js';
+import { stripSelectionCaption } from './manuscriptContext.js';
 
 const REVIEW_STATUS_QUESTION = /(?:^|[。.!?！？\n]\s*)((?:这(?:一)?[条项]|那(?:一)?[条项]|该[条项]|上(?:一)?[条项])(?:评审(?:意见)?|审稿(?:意见)?|审阅(?:意见)?|意见|要求)?\s*(?:(?:现在|目前|是否|是不是|基本上?|就是|算是?|可以算是?|已经?|都)\s*){0,6}(?:改完|修改完(?:成)?|完成|落实|解决|回应|处理完(?:成)?)(?:了)?(?:吗|没有|没|对吗)?[?？]?)$/u;
 const REVIEW_ACTION = /(?:^|[。！？!?；;\n])\s*(?:(?:好[的]?|是的)[，,]\s*)?(?:(?:那就|请(?:你|帮我)?|帮我|麻烦|可以|直接|继续|顺便|再)\s*){0,5}(?:改(?:稿|完|好|一下)|继续改|修改|编辑|润色|重写|修正|补(?:上|齐|充)|写入|应用|(?:重新)?编译|把[^。！？!?;\n]{0,80}(?:改|补|删除|写|换))|(?:没(?:有)?|未)(?:改完|落实|完成)[^。！？!?;\n]{0,16}(?:就|请|继续)[^。！？!?;\n]{0,8}(?:改|补|修|写)/u;
@@ -10,7 +11,7 @@ const REVIEW_ACTION_EN = /(?:^|\n)\s*(?:please\s+)?(?:(?:continue|go ahead and)\
 export const requestsReviewAction = (value) => REVIEW_ACTION.test(value) || REVIEW_ACTION_EN.test(value);
 
 export function isReviewStatusQuestion(value) {
-  const text = String(value ?? '').replace(/\n\n\[用户(?:选中的内容|上传了)[\s\S]*$/, '').trim();
+  const text = stripSelectionCaption(value).replace(/\n\n\[用户(?:选中的内容|上传了)[\s\S]*$/, '').trim();
   if (/^(?:请帮我)?核对当前稿件对已有审稿意见与批注的落实情况，列出已落实项与待补项。?$/.test(text)) return true;
   const match = REVIEW_STATUS_QUESTION.exec(text);
   if (!match || !/(?:是否|是不是)|(?:[?？]|吗|没|没有)$/.test(match[1])) return false;
@@ -97,12 +98,6 @@ export function createProviderThinkingCollector(onUpdate, { now = Date.now } = {
   };
 }
 
-function appendTextPart(m, text) {
-  if (typeof m.content === 'string') return { ...m, content: m.content + text };
-  if (Array.isArray(m.content)) return { ...m, content: [...m.content, { type: 'text', text }] };
-  return { ...m, content: [{ type: 'text', text: String(m.content ?? '') + text }] };
-}
-
 /**
  * 上下文超限自动迭代的精简器（L0 保最新图像 → L1 去图并缩写较早工具结果 → L2 裁剪中段但保留任务锚点）。
  */
@@ -118,14 +113,7 @@ export function shrinkForContextRetry(messages, level, anchorIdx = -1) {
   let list = stripImages(messages);
   list = condenseToolResults(list, level >= 2 ? 0 : 10);
   if (level <= 1) return list;
-  let start = Math.floor(list.length / 2);
-  while (start > 0 && list[start] && list[start].role !== 'user') start--;
-  const anchor = list[anchorIdx];
-  const latestResult = list.findLast((message) => message.role === 'toolResult');
-  const prefix = retainRunContextPrefix(list.slice(0, start), anchor, latestResult).map((message) => (message !== anchor
-    ? message
-    : appendTextPart(message, '\n\n[系统标注:以上是本任务最近的一条用户需求,精简时特意保留;其后至截断点之间的早期对话因上下文超限被省略,已完成的工作见文末的系统进度备忘。]')));
-  return [...prefix, ...list.slice(start)];
+  return retainContextForRetry(list, list[anchorIdx]);
 }
 
 export function buildResumeNote({ toolCalls, successfulEdits, lastNarration, pendingPaths, compileSucceeded }) {

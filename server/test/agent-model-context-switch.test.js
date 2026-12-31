@@ -47,21 +47,21 @@ test('switching models on a short raw conversation skips wasteful summarization 
   const saved = db.prepare('SELECT * FROM chats WHERE id=?').get(f.chat.id);
   assert.equal(saved.context_model_key, contextModelKey(f.modelConfig));
 });
-test('switching models with a prior summary summarizes with the new model before any normal work and persists the handoff', async () => {
+test('a short summary travels to the new model once as assistant history, without rewriting it', async () => {
   const f = fixture({ priorSummary: '先前模型留下的历史摘要。' });
   const result = await runAgent({ ...f, emit: e => f.events.push(e) });
-  assert.equal(result.status, 'completed'); assert.equal(calls.length, 2);
-  assert.equal(calls[0].model, 'new-model'); assert.ok(!calls[0].tools?.length);
-  assert.match(JSON.stringify(calls[0].messages), /OLD_GOAL/); assert.doesNotMatch(JSON.stringify(calls[0].messages), /CURRENT_REQUEST/);
-  assert.ok(calls[1].tools.length); assert.match(JSON.stringify(calls[1].messages), /CURRENT_REQUEST/);
-  assert.doesNotMatch(JSON.stringify(calls[1].messages), /OLD_DECISION/);
-  assert.match(JSON.stringify(calls[1].messages), /保留旧目标/);
+  assert.equal(result.status, 'completed'); assert.equal(calls.length, 1);
+  assert.equal(calls[0].model, 'new-model'); assert.ok(calls[0].tools.length);
+  const wire = calls[0].messages;
+  assert.match(JSON.stringify(wire), /OLD_GOAL.*OLD_DECISION.*CURRENT_REQUEST/);
+  assert.deepEqual(wire.filter(m => JSON.stringify(m.content).includes(f.chat.summary)).map(m => m.role), ['assistant']);
   const saved = db.prepare('SELECT * FROM chats WHERE id=?').get(f.chat.id);
-  assert.equal(saved.context_model_key, contextModelKey(f.modelConfig)); assert.equal(saved.summary_msg_id, f.messages[1].id);
+  assert.equal(saved.context_model_key, contextModelKey(f.modelConfig));
+  assert.equal(saved.summary, f.chat.summary); assert.equal(saved.summary_msg_id, f.chat.summary_msg_id);
   const steps = JSON.parse(db.prepare('SELECT steps FROM chat_messages WHERE id=?').get(result.messageId).steps);
-  assert.ok(steps.some(s => s.phase === 'context_compaction'));
+  assert.ok(!steps.some(s => s.phase === 'context_compaction'));
   const ledger = steps.find(s => s.type === 'workflow').graph.accounting;
-  assert.equal(ledger.requests.length, calls.length); assert.equal(ledger.requests[0].phase, 'history_compaction');
+  assert.equal(ledger.requests.length, calls.length); assert.notEqual(ledger.requests[0].phase, 'history_compaction');
   assert.equal(db.prepare('SELECT content FROM chat_messages WHERE id=?').get(f.messages[0].id).content, 'OLD_GOAL');
 });
 test('changing reasoning alone or output limit does not trigger model handoff',async()=>{
@@ -73,10 +73,10 @@ test('a same-model turn includes system and tool overhead in its durable replay 
   const f = fixture();
   f.modelConfig.contextLength = 65536;
   const key = contextModelKey(f.modelConfig);
-  // 30k history tokens alone fit the input budget. The previous request's
-  // system prompt and tool schemas take another 25k in the same model window.
-  f.messages[0].content = 'OLD_CONTEXT '.repeat(10000);
-  const previous = { fixedTokens: 25000, usedTokens: 25050, maxTokens: 65536,
+  // The history alone is below the compaction threshold of 49,152 tokens.
+  // Current rules and tools push it over, even though saved overhead is tiny.
+  f.messages[1].content = 'OLD_CONTEXT '.repeat(15500);
+  const previous = { fixedTokens: 50, usedTokens: 75, maxTokens: 65536,
     modelKey: key, modelId: f.modelConfig.id, estimated: true, basis: 'history', updatedAt: 1 };
   db.prepare('UPDATE chats SET context_usage=?,context_model_key=? WHERE id=?').run(JSON.stringify(previous), key, f.chat.id);
   f.chat = db.prepare('SELECT * FROM chats WHERE id=?').get(f.chat.id);
@@ -86,13 +86,16 @@ test('a same-model turn includes system and tool overhead in its durable replay 
   assert.equal(saved.summary, summaryText);
   assert.ok(saved.summary_msg_id >= f.messages[0].id);
   assert.match(JSON.stringify(calls.at(-1).messages), /CURRENT_REQUEST/);
+  assert.match(JSON.stringify(calls.at(-1).messages), /OLD_GOAL/);
   assert.doesNotMatch(JSON.stringify(calls.at(-1).messages), /OLD_CONTEXT/);
 });
-test('switching back to an older model triggers another handoff when a summary exists',async()=>{
+test('switching back preserves a portable summary and updates model identity without another charge',async()=>{
   const f=fixture({priorSummary:'OLD_MODEL_SUMMARY'});await prepareModelContext(f);
   calls=[];const updated=db.prepare('SELECT * FROM chats WHERE id=?').get(f.chat.id);
   const result=await prepareModelContext({...f,chat:updated,messages:[f.messages.at(-1)],modelConfig:{...f.modelConfig,id:'model-a',model:'old-model'}});
-  assert.equal(result.modelChanged,true);assert.equal(calls[0].model,'old-model');assert.match(JSON.stringify(calls[0]),/先前保存的历史摘要/);
+  assert.equal(result.modelChanged,true);assert.equal(result.compressed,false);assert.equal(calls.length,0);
+  assert.equal(result.historySummary,'OLD_MODEL_SUMMARY');
+  assert.equal(db.prepare('SELECT context_model_key k FROM chats WHERE id=?').get(f.chat.id).k,f.chat.context_model_key);
 });
 test('new empty conversations skip unnecessary summaries but remember the selected model',async()=>{
   const f=fixture({history:false});const result=await prepareModelContext(f);
@@ -101,6 +104,8 @@ test('new empty conversations skip unnecessary summaries but remember the select
 });
 test('summary failure preserves old context identity, cutoff, history and prevents business execution',async()=>{
   const f=fixture({priorSummary:'ORIGINAL_SUMMARY'});fail=true;
+  f.modelConfig.contextLength = 65536;
+  f.messages[1].content = 'old '.repeat(51000);
   await assert.rejects(runAgent({...f,emit:e=>f.events.push(e)}),/摘要为空/);
   assert.equal(calls.length,1);assert.ok(!calls[0].tools?.length);
   const saved=db.prepare('SELECT * FROM chats WHERE id=?').get(f.chat.id);
@@ -119,7 +124,7 @@ test('model identity is per conversation and excludes credentials, labels and re
 
 test('switching into a smaller context batches all earlier content without dropping history', async()=>{
   const f=fixture({priorSummary:'PREVIOUS_SUMMARY_MARKER'});
-  const long=Array.from({length:12},(_,i)=>`UNIQUE_HISTORY_MARKER_${i} `+'x'.repeat(1000)).join('\n');
+  const long=Array.from({length:12},(_,i)=>`UNIQUE_HISTORY_MARKER_${i} `+'x'.repeat(1400)).join('\n');
   f.messages[0].content=long;
   const result=await prepareModelContext({...f,modelConfig:{...f.modelConfig,contextLength:4096,maxTokens:512}});
   assert.equal(result.compressed,true);assert.ok(calls.length>1);
@@ -134,8 +139,7 @@ test('1024-token handoff includes rolling summaries, prompt and output in every 
   const f=fixture();
   const oldText='OLD_CONSTRAINT_BEGIN '+Array.from({length:600},(_,i)=>String(i).padStart(4,'0')).join(' ')+' OLD_CONSTRAINT_END';
   f.messages[0].content=oldText;
-  f.messages.splice(1,1);
-  summaryText='s'.repeat(800); // ~200 tokens, within the requested 204-token output.
+  summaryText='s'.repeat(320); // 80 tokens, within the 85-token history budget.
   const result=await prepareModelContext({...f,maxTokens:512,modelConfig:{...f.modelConfig,contextLength:1024,maxTokens:512}});
   assert.ok(calls.length>2);
   let replayed='';
@@ -143,14 +147,14 @@ test('1024-token handoff includes rolling summaries, prompt and output in every 
     const textOf=content=>typeof content==='string' ? content : content.filter(x=>x.type==='text').map(x=>x.text).join('');
     const input=call.messages.reduce((total,message)=>total+Math.ceil(textOf(message.content).length/4),0);
     const output=call.max_tokens ?? call.max_completion_tokens;
-    assert.equal(output,204);
+    assert.equal(output,85);
     assert.ok(input+output<=1024, `actual HTTP payload ${input} + output ${output} exceeds 1024`);
     const prompt=textOf(call.messages.find(message=>message.role==='user').content);
     const conversation=prompt.match(/<conversation>\n([\s\S]*?)\n<\/conversation>/)[1];
-    replayed+=conversation.replace(/^\[User\]: /,'').replace(/^\[同一历史消息的连续分段\]\n/,'');
+    replayed += conversation.replace(/(?:^|\n\n)\[(?:User|Assistant)\]: /g, '').replaceAll('[同一历史消息的连续分段]\n', '');
     assert.doesNotMatch(prompt,/CURRENT_REQUEST/);
   }
-  assert.equal(replayed,oldText);
+  assert.equal(replayed, oldText + f.messages[1].content);
   assert.deepEqual(result.messages,[f.messages.at(-1)]);
   assert.equal(result.historySummary,summaryText);
 });
@@ -158,7 +162,7 @@ test('1024-token handoff includes rolling summaries, prompt and output in every 
 test('failure after an initial small-window summary preserves the original summary, cutoff and model identity', async()=>{
   const f=fixture({priorSummary:'ORIGINAL_SUMMARY'});
   f.messages[0].content='history '.repeat(800);
-  summaryText='s'.repeat(800);failAtCall=2;
+  summaryText='s'.repeat(320);failAtCall=2;
   await assert.rejects(prepareModelContext({...f,maxTokens:512,modelConfig:{...f.modelConfig,contextLength:1024,maxTokens:512}}),/摘要为空/);
   assert.equal(calls.length,2);
   const saved=db.prepare('SELECT * FROM chats WHERE id=?').get(f.chat.id);
@@ -167,20 +171,19 @@ test('failure after an initial small-window summary preserves the original summa
   assert.equal(saved.context_model_key,f.chat.context_model_key);
 });
 
-for (const mode of ['forced handoff', 'automatic compaction']) {
+for (const mode of ['model switch', 'automatic compaction']) {
   test(`1024-token ${mode} budgets every Chinese history chunk and preserves its text`, async () => {
     const priorSummary = mode === 'automatic compaction' ? '已有研究结论🌏与未完成任务。'.repeat(55) : '';
     const f = fixture({ priorSummary });
     const oldText = '第一段👩‍🔬保留用户约束。'.repeat(65) + '结束🚀';
     f.messages[0].content = oldText;
-    f.messages.splice(1, 1);
     const modelConfig = { ...f.modelConfig, contextLength: 1024, maxTokens: 512 };
     if (mode === 'automatic compaction') {
       db.prepare('UPDATE chats SET context_model_key=? WHERE id=?').run(contextModelKey(modelConfig), f.chat.id);
     }
-    summaryText = '保留约束和结论。'.repeat(15);
+    summaryText = '保留约束和结论。'.repeat(6);
     const result = await prepareModelContext({ ...f, modelConfig });
-    assert.equal(result.modelChanged, mode === 'forced handoff');
+    assert.equal(result.modelChanged, mode === 'model switch');
     assert.ok(result.compressed);
     assert.ok(calls.length > 2);
 
@@ -190,15 +193,15 @@ for (const mode of ['forced handoff', 'automatic compaction']) {
       const tokenEstimate = text => Math.ceil([...text].reduce((total, char) => total + (char.codePointAt(0) <= 127 ? 0.25 : 1.5), 0));
       const input = call.messages.reduce((total, message) => total + 8 + tokenEstimate(textOf(message.content)), 8);
       const output = call.max_tokens ?? call.max_completion_tokens;
-      assert.equal(output, 204);
+      assert.equal(output, 85);
       assert.ok(input + output <= 1024, `Chinese HTTP payload ${input} + output ${output} exceeds 1024`);
       const prompt = textOf(call.messages.find(message => message.role === 'user').content);
       assert.doesNotMatch(prompt, /[\uD800-\uDFFF]/u);
       assert.doesNotMatch(prompt, /CURRENT_REQUEST/);
       const conversation = prompt.match(/<conversation>\n([\s\S]*?)\n<\/conversation>/)[1];
-      replayed += conversation.replace(/(?:^|\n\n)\[User\]: /g, '').replaceAll('[同一历史消息的连续分段]\n', '');
+      replayed += conversation.replace(/(?:^|\n\n)\[(?:User|Assistant)\]: /g, '').replaceAll('[同一历史消息的连续分段]\n', '');
     }
-    assert.equal(replayed, (priorSummary ? `先前保存的历史摘要：\n${priorSummary}` : '') + oldText);
+    assert.equal(replayed, (priorSummary ? `先前保存的历史摘要：\n${priorSummary}` : '') + oldText + f.messages[1].content);
     assert.deepEqual(result.messages, [f.messages.at(-1)]);
     assert.equal(result.historySummary, summaryText);
   });
@@ -207,7 +210,8 @@ for (const mode of ['forced handoff', 'automatic compaction']) {
 test('a one-token output limit is retained on the HTTP summary request', async () => {
   const f = fixture({ priorSummary: 'PRIOR_SUMMARY' });
   summaryText = 'a';
-  await prepareModelContext({ ...f, modelConfig: { ...f.modelConfig, contextLength: 1024, maxTokens: 1 } });
+  f.messages[1].content = 'decision '.repeat(70);
+  await prepareModelContext({ ...f, force: true, modelConfig: { ...f.modelConfig, contextLength: 1024, maxTokens: 1 } });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].max_tokens ?? calls[0].max_completion_tokens, 1);
 });

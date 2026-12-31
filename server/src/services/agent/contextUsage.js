@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { contextModelKey } from './context.js';
-import { replayedMessageContent, ROUND_NOTE } from './chatRunHistory.js';
+import { ROUND_NOTE } from './chatRunHistory.js';
 import { inputTokensForUsage } from './modelUsage.js';
-import { estimateContextText, estimateRequestContext } from './tokenEstimation.js';
+import { estimateRequestContext } from './tokenEstimation.js';
+import { historyReplayTokens } from './runCompaction.js';
 
 function parseSnapshot(chat) {
   try {
@@ -103,26 +104,24 @@ export function createContextUsageTracker(modelConfig) {
       // Output/reasoning is billable but is not this request's input context.
       calibration = { ...pending, reported: inputTokens };
     },
-    getMeasurement(historySummary) {
+    getMeasurement() {
       if (!calibration || calibration.requestId !== pending?.requestId) return null;
       return {
         usedTokens: calibration.reported, maxTokens: modelConfig.contextLength,
         modelId: modelConfig.id || '', modelKey: contextModelKey(modelConfig),
-        fixedTokens: Math.max(0, calibration.fixedTokens - estimateContextText(historySummary)),
+        fixedTokens: calibration.fixedTokens,
       };
     },
   };
 }
 
 // Budget the replay used to decide if automatic history compaction is needed.
-export function estimateReplayContextTokens({ chat, messages, estimateFixedTokens }) {
+export function estimateReplayContextTokens({ chat, messages, userHistory, estimateFixedTokens }) {
   const previous = parseSnapshot(chat);
-  // The account/project system prompt and tool definitions are shared by coordinator models.
-  const fixedTokens = Number.isFinite(previous?.fixedTokens) && previous.fixedTokens >= 0
-    ? previous.fixedTokens : estimateFixedTokens?.();
+  // Settings, tools, styles and memory can change even on the same model.
+  const fixedTokens = estimateFixedTokens?.() ?? previous?.fixedTokens;
   if (!Number.isFinite(fixedTokens)) return null;
-  const replay = messages.map(message => ({ content: replayedMessageContent(message) }));
-  replay.push({ content: ROUND_NOTE });
-  const history = estimateRequestContext({ messages: replay });
-  return fixedTokens + estimateContextText(chat.summary) + history.usedTokens - history.fixedTokens;
+  const note = estimateRequestContext({ messages: [{ content: ROUND_NOTE }] });
+  return fixedTokens + note.usedTokens - note.fixedTokens
+    + historyReplayTokens({ historySummary: chat.summary, userHistory, messages });
 }

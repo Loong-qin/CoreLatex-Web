@@ -103,6 +103,23 @@ it('opens the latest measured reading from the composer and dismisses it with Es
   expect(document.activeElement).toBe(trigger());
 });
 
+it('describes the preserved user text, project rules and estimated replay after compression', async () => {
+  const { agent } = await mount();
+  const pop = await openPopover();
+  expect(pop.querySelector('.context-help').textContent).toMatch(/最近一轮.+按空间附上用户原话/);
+  api.post.mockResolvedValueOnce({ compressed: true, hasSummary: true,
+    contextUsage: { ...usage, basis: 'compacted', estimated: true, usedTokens: 3100, updatedAt: 200 } });
+  expect(await agent.compactContext()).toBe(true);
+  await nextTick();
+  expect(trigger().textContent.trim()).toBe('31%');
+  expect(pop.querySelector('[role="meter"]').getAttribute('aria-label')).toMatch(/系统提示.+原话摘录/);
+  expect(pop.querySelector('.context-summary-badge').textContent).toMatch(/系统规则和当前项目设置会单独加载/);
+  api.post.mockResolvedValueOnce({ compressed: false, hasSummary: true });
+  expect(await agent.compactContext()).toBe(false);
+  expect(ui.toast).toHaveBeenLastCalledWith('没有可进一步精简的较早对话，已保留现有上下文');
+  expect(trigger().textContent.trim()).toBe('31%');
+});
+
 it('keeps the completed measurement and the chat intact after manual compression', async () => {
   const { agent } = await mount();
   const request = Promise.withResolvers();

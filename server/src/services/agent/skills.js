@@ -259,22 +259,11 @@ export function skillPromptSection(userId) {
   return [
     '## 可用技能（Skills）',
     '',
-    '技能包按账号分别配置，以下清单即当前可用的全部技能。接到任务时：',
-    '- 动手前先对照清单：任务（或其中某一步）与哪个技能的名称/描述明显相关时，' +
-    '先调用 read_skill 读取其完整说明（SKILL.md 正文），按其中适用的流程与规范执行。论文改稿时跳过要求额外生成回复信等附属成果的步骤。',
-    '- 「润色 / 改写 / 翻译 / 精简 / 学术化 / 规范化表述」这类改写既有文字的任务尤其注意：' +
-    '它们与清单中写作、润色、翻译、表述类技能相关的概率很高，直接凭默认风格动笔而绕过技能，' +
-    '产物往往不符合既有规范——新任务先 read_skill 加载相关技能，确认清单中确无相关技能才按常规方式完成。' +
-    '两个豁免：①极小改动与局部修复（改个词、修单行乱码/错字、局部替换、删一句、格式微调、' +
-    '处理报错/编译问题）不属于技能任务，直接完成即可，不要为它们加载技能；' +
-    '②同一会话内已加载并执行过某技能的同类跟进任务，沿用其已确立的流程与口径即可，不必重新加载' +
-    '（技能说明原文不随历史回放，但上轮执行叙述仍在）——仅当任务类型或范围明显变化、' +
-    '或需要具体规范细节时才重新 read_skill；',
-    '- 当前轮次里已经读取过的技能不要重复读取；同一会话内已加载并执行过某技能的' +
-    '同类跟进任务同样无需重新加载（沿用已确立流程）；仅当任务类型或范围明显变化、' +
-    '或需要具体规范细节时才重新 read_skill；',
-    '- 读取后确认与任务无关时，简要说明原因即可按正常方式继续；任务与清单均不相关时不调用 read_skill。',
-    '- 规则冲突裁决：当通用技能中的表题、表脚注、标注符号、表格视觉、插图或行文偏好与「已启用的论文风格」或「项目级共享记忆」冲突时，以「用户本轮明确要求 > 项目级共享记忆 > 已启用的论文风格 > 技能建议」的顺序为准，不得用技能条款覆盖已启用的论文风格硬规则。',
+    '按任务对照以下已启用技能，成段润色、改写、翻译或绘图时先核对相关技能的完整说明。' +
+    '局部修错、替换个别词、微调格式、处理编译报错和无关任务直接完成。',
+    '只复用当前上下文中仍可见的完整说明。历史对话仅保留调用记录，技能原文缺失、被压缩或截断后，' +
+    '需要遵循该技能的任务应先用 read_skill 重新读取相应正文或附属文件。论文改稿时跳过生成回复信等附属成果的步骤。',
+    '技能提供通用写法，具体用词和版式沿用作者与本项目的约定。',
     '',
     '技能清单：',
     ...lines,
@@ -298,10 +287,7 @@ const CHINESE_FIGURE_STYLE_RE = /图例|坐标轴|[xyz]\s*轴|轴标签|刻度|�
 const PROSE_TARGET_RE = /正文|段落|摘要|引言|讨论|章节|图注|文稿|文笔|\b(?:manuscript|prose|paragraphs?|abstract|introduction|discussion|captions?)\b/i;
 
 function requestsFigureWork(text) {
-  // The chat route appends source excerpts and attachment lists to the request.
-  // A sentence in an excerpt is data, even if it contains an imperative verb.
-  const request = text.split(/\n\n\[(?:用户选中的内容|用户上传了 \d+ 个附件)|\n(?:原选区文本|片段（来自文件)/u, 1)[0];
-  return request.split(/[。！？；!?,，;\r\n]+/u).some(raw => {
+  return text.split(/[。！？；!?,，;\r\n]+/u).some(raw => {
     const clause = raw.trim();
     if (/^(?:(?:请(?:你|先)?|帮我|麻烦你)\s*)?(?:不要|不用|无需|不必|如何|怎么|解释|审阅|核对|检查)/u.test(clause)) return false;
     if (/^(?:please\s+)?(?:do not|don't|how to|explain|review|check)\b/i.test(clause)) return false;
@@ -332,7 +318,7 @@ function figureWorkflowHint(skills, recent) {
   return [
     '【科研绘图】根据本轮图稿的目标选择必要步骤。',
     fresh.length ? '先从可用制图技能「' + fresh.join('、') + '」中选择与图种或期刊要求相关的技能，用 read_skill 载入。' : '',
-    loaded.length ? '近期已载入的制图技能「' + loaded.join('、') + '」可沿用，任务或图种改变时再查。' : '',
+    loaded.length ? '此前用过的制图技能「' + loaded.join('、') + '」若仍适用，用 read_skill 核对当前说明。' : '',
     '- 新图先核实数据及来源、变量、单位、筛选和统计口径；必要时用 read_file 的 purpose="source" 读取本地资料。数据有缺口就说明，示意或模拟值明确标注。',
     '- 改图先找既有图源、图稿和数据，沿用原数据及计算方式，只改本轮所需内容。按用途或期刊要求选择版面尺寸和输出格式，留下可重跑的图源、相对数据路径、必要依赖、运行命令和产物位置。',
     '- 允许执行脚本且未启用确认后应用时，在 _workspace/ 生成并迭代。脚本不可用时，按目标使用可编译的 LaTeX 图源，或交付可运行的脚本并标明待生成。论文要引用时用项目编辑工具纳入审查。',
@@ -358,17 +344,16 @@ function figureWorkflowHint(skills, recent) {
  * 非整体性工作时直接返回空串零打扰——这类任务与技能无关，强推 read_skill 只会把
  * 简单事情复杂化（2026-10-19 反馈：修标题行乱码被路由去加载润色技能并级联共享包）。
  *
- * recentSkills：本会话近期（agentLoop 取最近若干条消息）已 read_skill 加载过本体的
- * 技能名。据此区分两种变体，防止矫枉过正（2026-10-13 实录：跟进型小改写——去括号
- * 表述——每轮都重新加载路由技能并级联 manifest/核心片段，上下文成倍膨胀）：
- *   - 命中技能近期未加载 → 「先 read_skill」加载变体（附任务体量判断与豁免）；
- *   - 命中技能近期已加载 → 跟进变体：沿用已确立的流程与口径，不必重新加载，
- *     仅任务类型/范围变化才重载——与路由型技能自身 SKILL.md 的 follow-up 协议一致。
+ * recentSkills 仅作相关性线索，工具原文不会跨轮回放。
  * 均不命中且有写作任务特征 → 通用对照提醒；否则空串（非写作任务零打扰）。
  */
 export function skillRouteHint(userId, requestText, recentSkills = []) {
+  // Only route on the request itself, never on quoted source or attachment paths.
+  const text = String(requestText || '')
+    .split(/\n\n\[(?:用户选中的内容|用户上传了 \d+ 个附件)|\n(?:原选区文本|片段（来自文件)/u, 1)[0]
+    .split('\n').filter(line => !line.trimStart().startsWith('>')).join('\n').trim();
+  if (!text) return '';
   const skills = listSkills(userId).filter((s) => s.enabled);
-  const text = String(requestText || '').trim();
   const recent = new Set(recentSkills.map(String));
   const isWritingTask = WRITING_TASK_RE.test(text);
   const figureHint = requestsFigureWork(text) ? figureWorkflowHint(skills, recent) : '';
@@ -405,36 +390,18 @@ export function skillRouteHint(userId, requestText, recentSkills = []) {
     if (hit) matched.push(s);
   }
   const trivialNote = '极小改动（改个词、局部替换、删一句、格式微调）不属于技能任务，直接完成即可。';
-  const fresh = matched.filter((s) => !recent.has(s.name));
-  const loaded = matched.filter((s) => recent.has(s.name));
   if (matched.length) {
-    const parts = figureHint ? [figureHint] : [];
-    if (loaded.length) {
-      const names = loaded.slice(0, 5).map((s) => s.name).join('、');
-      parts.push(
-        '【技能路由】本轮疑似与技能「' + names + '」相关，且该技能本会话近期已加载并执行过：' +
-        '同类跟进任务仅沿用稿件范围内的适用流程与口径，不必重新 read_skill（说明原文不随历史回放，' +
-        '上轮执行叙述仍是基准）；仅当任务类型或范围明显变化、或需要具体规范细节时才重新加载。'
-      );
-    }
-    if (fresh.length) {
-      const names = fresh.slice(0, 5).map((s) => s.name).join('、');
-      parts.push(
-        '【技能路由】本轮请求疑似与技能「' + names + '」相关。先判断任务体量：' +
-        '只有成段文字的润色/改写/翻译或成块内容重构才属于技能任务，动手前先 read_skill 读取其完整说明，' +
-        '按适用规范执行，改稿时跳过附属文档。局部修复（修单行乱码/错字、改个别词、删一句、格式微调、处理报错）' +
-        '不属于技能范畴，直接完成即可，不要为这类极小改动加载技能。' +
-        '读取后确认与任务无关时，简要说明原因再按常规方式继续。'
-      );
-    }
-    return parts.join('\n');
+    const names = matched.sort((a, b) => Number(recent.has(b.name)) - Number(recent.has(a.name)))
+      .slice(0, 5).map(s => s.name).join('、');
+    return [figureHint, '【技能路由】本轮请求可能与「' + names + '」相关。' +
+      '按本次改写范围选择适用技能，若完整说明不可见，先用 read_skill 核对。' + trivialNote].filter(Boolean).join('\n');
   }
   if (isWritingTask) {
     return (
       (figureHint ? figureHint + '\n' : '') +
       '【技能路由】本轮有文字改写类任务：动笔前对照系统提示词中的技能清单，' +
       '名称或描述与润色/写作/翻译/表述相关的技能应先 read_skill 加载后再执行' +
-      '（本会话已加载过的技能按其既定流程沿用即可，不必重复加载）；' +
+      '（仅在当前仍有完整说明时复用）；' +
       '确认清单中没有相关技能，则直接按常规方式完成。' + trivialNote
     );
   }

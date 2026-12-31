@@ -42,6 +42,23 @@ export function validateTaskPlan(tasks, { allowUnscoped = false } = {}) {
 export function createTaskGraph({ executeTask, getRevision = () => 0, onChange = () => {}, signal, maxConcurrency = 2, isReportCurrent, getChangedPaths = () => [] }) {
   if (typeof executeTask !== 'function' || !Number.isInteger(maxConcurrency) || maxConcurrency < 1) throw new TypeError('Invalid task executor or concurrency');
   const tasks = new Map(); let status = 'running', active = null, activePhase = '', planVersion = 0, executions = 0, validationExecutions = 0, scenario = 'answer', summary = '', corrections = 0;
+  // Attempt IDs are also used for usage accounting and the execution timeline.
+  // Retiring a plan must never let a later task reuse an earlier attempt ID.
+  const histories = new Map();
+  const requiredReviews = new Set();
+  const retainDraftChecks = (automatic = false) => {
+    if (!getChangedPaths().length) {
+      requiredReviews.clear();
+      return;
+    }
+    if (automatic) requiredReviews.add('reviewer');
+    for (const task of tasks.values()) if (task.phase === 'review') requiredReviews.add(task.role);
+  };
+  const missingReviews = (specs = tasks.values()) => {
+    if (!requiredReviews.size || !getChangedPaths().length) return [];
+    const roles = new Set([...specs].map(spec => spec.archetype));
+    return [...requiredReviews].filter(role => !roles.has(role));
+  };
   let activeEditors = [];
   const controller = new AbortController();
   const abort = () => { status = 'cancelled'; controller.abort(signal?.reason); publish(); };
@@ -56,6 +73,17 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
   const takenOver = task => Boolean(task.takeover) && task.report?.verdict === 'blocked';
   const usable = task => current(task) && (['pass', 'needs_changes'].includes(task.report.verdict) || takenOver(task));
   const passed = task => current(task) && (task.phase === 'analysis' ? usable(task) : task.report.verdict === 'pass' || takenOver(task));
+  const uncoveredChanges = () => {
+    const reviews = [...tasks.values()].filter(t => t.role === 'reviewer');
+    if (!reviews.length) return [];
+    const covered = new Set();
+    for (const review of reviews) {
+      if (!current(review)) continue;
+      if (!review.readScope) return [];
+      for (const path of review.readScope) covered.add(path);
+    }
+    return getChangedPaths().filter(path => !covered.has(path));
+  };
   const currentAttempt = task => task.history.find(entry => entry.executionId === task.executionId);
   // usable_report may consume a takeover as reference material; pass still requires a real
   // independent pass, so a takeover never substitutes for required independent verification.
@@ -78,17 +106,40 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
   const publish = () => onChange(snapshot());
   const result = (phase = 'all') => {
     const selected = [...tasks.values()].filter(t => phase === 'all' || t.phase === phase);
-    return { phase, ready: !terminal.has(status) && selected.every(passed), failed: terminal.has(status) && status !== 'completed',
+    const covered = phase === 'analysis' || (!missingReviews().length && !uncoveredChanges().length);
+    return { phase, ready: !terminal.has(status) && covered && selected.every(passed), failed: terminal.has(status) && status !== 'completed',
       reports: selected.filter(t => t.report).map(t => ({ id: t.id, role: t.role, revision: t.revision, current: !!current(t),
         ...(t.takeover && current(t) ? { takeover: structuredClone(t.takeover) } : {}), report: structuredClone(t.report) })) };
   };
   const api = {
     snapshot,
-    plan(input, { allowUnscoped = false } = {}) {
+    // Only the host calls this after accepting new author input. A file
+    // invalidation or a model replan must keep the existing obligations.
+    updateGoal({ reason, automatic }) {
+      if (terminal.has(status)) return;
+      retainDraftChecks(automatic);
+      planVersion++;
+      tasks.clear();
+      activeEditors = [];
+      scenario = 'answer';
+      summary = reason;
+      corrections = 0;
+      publish();
+    },
+    requiresReview(role) { return requiredReviews.has(role) && getChangedPaths().length > 0; },
+    plan(input, { allowUnscoped = false, direct = false, automatic = false } = {}) {
       if (terminal.has(status) || active) return { error: '当前执行状态不允许重新规划' };
       if (input.agents !== undefined) return { error: 'tasks 与 agents 不能同时提供' };
-      const error = validateTaskPlan(input.tasks, { allowUnscoped }); if (error) return { error };
+      if (!direct || input.tasks?.length !== 0) {
+        const error = validateTaskPlan(input.tasks, { allowUnscoped }); if (error) return { error };
+      }
+      retainDraftChecks();
+      const missing = automatic ? [] : missingReviews(input.tasks);
+      if (missing.length) return { error: '已有改稿仍需核验，请在新计划中保留 ' + missing.join('、') };
       const ids = new Set(input.tasks.map(t => t.taskId));
+      // The scheduler infers a starting point for automatic investigations.
+      // A manual plan with the same paths supplies an explicit read boundary.
+      const hashSpec = spec => fingerprint([spec, automatic]);
       // Removing or rewriting a requirement is not a repair of its findings.
       // Expanding readScope on the same un-passed task (e.g., repair touched a
       // new file) keeps all existing obligations and dependencies intact.
@@ -96,32 +147,36 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
         const nextSpec = input.tasks.find(t => t.taskId === old.id);
         const scopeSuperset = nextSpec && (nextSpec.readScope === null || (old.readScope !== null && (old.readScope || []).every(p => (nextSpec.readScope || []).includes(p))));
         const canExpand = nextSpec && nextSpec.archetype === old.role && scopeSuperset &&
+          (automatic || nextSpec.objective === old.task) &&
           (old.dependsOn || []).every(dep => (nextSpec.dependsOn || []).some(d => d.taskId === dep.taskId && d.requires === dep.requires));
-        if ((!nextSpec || (fingerprint(nextSpec) !== old.specHash && !canExpand)) &&
+        if ((!nextSpec || (hashSpec(nextSpec) !== old.specHash && !canExpand)) &&
           (!passed(old) || (old.report?.verdict !== 'pass' && !takenOver(old)))) {
           return { error: `任务 ${old.id} 尚未完成，不能通过重新规划删除或替换必要核验` };
         }
       }
       scenario = input.scenario || scenario; summary = input.summary || summary; planVersion++;
       for (const spec of input.tasks) {
-        const specHash = fingerprint(spec), old = tasks.get(spec.taskId);
+        const specHash = hashSpec(spec), old = tasks.get(spec.taskId);
+        const scopeHash = fingerprint([specHash, scenario]);
         if (old?.specHash === specHash) {
-          const scopeHash = fingerprint([spec, scenario]);
           if (old.scopeHash !== scopeHash) { old.scopeHash = scopeHash; delete old.lastInput; old.status = 'pending'; }
           continue;
         }
-        tasks.set(spec.taskId, { ...structuredClone(spec), specHash, scopeHash: fingerprint([spec, scenario]),
+        const history = histories.get(spec.taskId) || [];
+        histories.set(spec.taskId, history);
+        tasks.set(spec.taskId, { ...structuredClone(spec), automatic, specHash, scopeHash,
           id: spec.taskId, role: spec.archetype, label: spec.taskId, task: spec.objective,
           phase: phaseOf(spec.archetype), dependsOn: structuredClone(spec.dependsOn || []), status: 'pending',
-          attempts: old?.attempts || 0, history: old?.history || [], toolCount: old?.toolCount || 0, usage: {} });
+          attempts: history.length, history, toolCount: old?.toolCount || 0, usage: {} });
       }
       for (const id of tasks.keys()) if (!ids.has(id)) tasks.delete(id);
-      publish(); return { planned: true, next: 'all', taskIds: [...tasks.keys()] };
+      publish(); return { planned: true, next: tasks.size ? 'all' : 'direct', taskIds: [...tasks.keys()] };
     },
     execute({ phase = 'all' } = {}) {
       if (!['analysis', 'review', 'all'].includes(phase)) return Promise.resolve({ error: 'phase 需为 analysis、review 或 all' });
       if (active) return activePhase === phase ? active : active.then(() => api.execute({ phase }));
       if (signal?.aborted || controller.signal.aborted || terminal.has(status) || status === 'waiting') return Promise.resolve(result(phase));
+      const startedPlan = planVersion;
       const wanted = new Set([...tasks.values()].filter(t => phase === 'all' || t.phase === phase).map(t => t.id));
       const includeDeps = id => { for (const dep of tasks.get(id).dependsOn) if (!wanted.has(dep.taskId)) { wanted.add(dep.taskId); includeDeps(dep.taskId); } };
       [...wanted].forEach(includeDeps);
@@ -129,7 +184,7 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
       const run = async task => {
         const revision = getRevision(), scope = task.scopeHash, plannedAt = planVersion, dependenciesAt = dependencyKey(task);
         const attempt = { id: task.id, executionId: `${task.id}-${++task.attempts}`, role: task.role, label: task.label, task: task.task,
-          phase: task.phase, readScope: task.readScope, scenario, startedAt: Date.now(), status: 'running', revision };
+          phase: task.phase, readScope: task.readScope, automatic: task.automatic, scenario, startedAt: Date.now(), status: 'running', revision };
         task.history.push(attempt); task.status = 'running'; task.executionId = attempt.executionId; task.startedAt = attempt.startedAt;
         task.lastInput = fingerprint([scope, revision]); executions++; validationExecutions++; publish();
         let abortRequest;
@@ -139,16 +194,17 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
             controller.signal.addEventListener('abort', abortRequest, { once: true });
             if (controller.signal.aborted) abortRequest();
           });
-          const outcome = await Promise.race([Promise.resolve().then(() => executeTask(structuredClone(attempt), { revision, signal: controller.signal,
+          const outcome = await Promise.race([Promise.resolve().then(() => plannedAt === planVersion && executeTask(structuredClone(attempt), { revision, signal: controller.signal,
             dependencies: task.dependsOn.map(dep => ({ id: dep.taskId, role: tasks.get(dep.taskId).role, report: structuredClone(tasks.get(dep.taskId).report) })) })), cancelled]);
           if (controller.signal.aborted || terminal.has(status)) { attempt.status = 'cancelled'; return; }
+          if (plannedAt !== planVersion) { attempt.status = 'superseded'; task.status = 'pending'; return; }
           const report = task.role === 'reviewer' ? nonBlockingReview(outcome.report) : outcome.report;
           if (!report?.summary || !['pass', 'needs_changes', 'blocked'].includes(report.verdict) || !Array.isArray(report.findings)) throw Error('无有效结构化报告');
           const resourceFailed = Boolean(report.verdict === 'blocked' && outcome.resourceFailure);
           const terminalAttemptStatus = resourceFailed ? 'failed' : 'completed';
           attempt.report = structuredClone(report); attempt.status = terminalAttemptStatus; attempt.usage = outcome.usage; attempt.toolCount = outcome.toolCount;
           if (outcome.resourceFailure) attempt.resourceFailure = structuredClone(outcome.resourceFailure);
-          if (plannedAt !== planVersion || scope !== task.scopeHash || task.phase === 'review' && !Object.is(revision, getRevision())) {
+          if (scope !== task.scopeHash || task.phase === 'review' && !Object.is(revision, getRevision())) {
             attempt.status = 'superseded'; task.status = 'pending'; return;
           }
           if (task.report) task.lastReport = structuredClone(task.report);
@@ -157,6 +213,7 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
           else delete task.resourceFailure;
           task.toolCount += outcome.toolCount || 0; task.usage = outcome.usage || {};
         } catch (error) {
+          if (plannedAt !== planVersion) { attempt.status = 'superseded'; task.status = 'pending'; return; }
           attempt.status = controller.signal.aborted ? 'cancelled' : 'failed';
           attempt.report = { verdict: 'blocked', summary: String(error.message || error), findings: [] };
           if (!controller.signal.aborted) { task.report = structuredClone(attempt.report); task.revision = revision; task.executionScope = scope; task.executionDependencies = dependenciesAt; task.status = 'failed'; }
@@ -169,9 +226,9 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
       };
       activePhase = phase;
       active = (async () => {
-        while (!controller.signal.aborted && !terminal.has(status)) {
+        while (startedPlan === planVersion && !controller.signal.aborted && !terminal.has(status)) {
           for (const id of wanted) {
-            if (running.size >= maxConcurrency) break;
+            if (startedPlan !== planVersion || running.size >= maxConcurrency) break;
             const task = tasks.get(id);
             if (attempted.has(id) || current(task) && (usable(task) || task.lastInput === fingerprint([task.scopeHash, getRevision()]))) continue;
             if (!task.dependsOn.every(depSatisfied)) continue;
@@ -180,7 +237,8 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
           if (!running.size) break;
           await Promise.race(running.values());
         }
-        await Promise.allSettled(running.values()); return result(phase);
+        await Promise.allSettled(running.values());
+        return startedPlan === planVersion ? result(phase) : { phase, ready: false, superseded: true, reports: [] };
       })().finally(() => { active = null; activePhase = ''; publish(); });
       return active;
     },
@@ -192,7 +250,7 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
       if (!Array.isArray(editorSpecs) || editorSpecs.length < 2 || editorSpecs.length > 4) {
         return Promise.resolve({ error: '并行编辑需要 2 至 4 个有明确边界的任务' });
       }
-      const revision = getRevision();
+      const revision = getRevision(), startedPlan = planVersion;
       const batchNodes = editorSpecs.map((spec, index) => ({
         id: `editor:${spec.id}`,
         editorTaskId: spec.id,
@@ -230,7 +288,7 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
             if (controller.signal.aborted) abortRequest();
           });
           const outcome = await Promise.race([
-            Promise.resolve().then(() => executeTask(structuredClone(node), { revision, signal: controller.signal, dependencies: [] })),
+            Promise.resolve().then(() => startedPlan === planVersion && executeTask(structuredClone(node), { revision, signal: controller.signal, dependencies: [] })),
             cancelled,
           ]);
           const rep = outcome?.report || { verdict: 'blocked', summary: '编辑子智能体未返回有效报告', findings: [] };
@@ -259,8 +317,8 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
 
       activePhase = 'editing';
       active = (async () => {
-        while (!controller.signal.aborted && !terminal.has(status) && nextIndex < batchNodes.length) {
-          while (running.size < maxConcurrency && nextIndex < batchNodes.length) {
+        while (startedPlan === planVersion && !controller.signal.aborted && !terminal.has(status) && nextIndex < batchNodes.length) {
+          while (startedPlan === planVersion && running.size < maxConcurrency && nextIndex < batchNodes.length) {
             const idx = nextIndex++;
             const node = batchNodes[idx];
             const p = runEditor(node, idx).finally(() => running.delete(node.id));
@@ -270,6 +328,7 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
           await Promise.race(running.values());
         }
         await Promise.allSettled(running.values());
+        if (startedPlan !== planVersion) return { ready: false, superseded: true, results: [] };
         const settled = results.filter(Boolean);
         return {
           ready: !controller.signal.aborted && settled.length === batchNodes.length && settled.every((r) => r.report?.verdict === 'pass'),
@@ -290,12 +349,13 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
       return null;
     },
     prepareCompletion({ consumeCorrection = true } = {}) {
+      const missing = missingReviews();
       const pending = [...tasks.values()].filter(t => !passed(t));
-      const reviews = [...tasks.values()].filter(t => t.role === 'reviewer');
-      const uncovered = reviews.length ? getChangedPaths().filter(path => !reviews.some(t => current(t) && (!t.readScope || t.readScope.includes(path)))) : [];
-      if (!pending.length && !uncovered.length && !active && !terminal.has(status)) return { ready: true };
-      const reason = uncovered.length ? `本轮变更尚未纳入审阅范围：${uncovered.join('、')}。请补充审阅任务。` :
-        pending.map(t => `${t.id}：${t.report?.summary || '尚未完成当前版本核验'}`).join('；') || '等待当前任务结束';
+      const uncovered = uncoveredChanges();
+      if (!missing.length && !pending.length && !uncovered.length && !active && !terminal.has(status)) return { ready: true };
+      const reason = missing.length ? '已有改稿仍需核验，请在新计划中保留 ' + missing.join('、') :
+        uncovered.length ? `本轮变更尚未纳入审阅范围：${uncovered.join('、')}。请补充审阅任务。` :
+        pending.map(t => `${t.id}：${current(t) ? t.report.summary : '尚未完成当前版本核验'}`).join('；') || '等待当前任务结束';
       if (consumeCorrection && ++corrections > 2) status = 'failed';
       return { ready: false, failed: terminal.has(status), reason, message: `【任务编排】${reason}` };
     },
@@ -340,7 +400,7 @@ export function createTaskGraph({ executeTask, getRevision = () => 0, onChange =
     coordinatorToolStart() {}, coordinatorToolEnd() {},
     wait() { status = 'waiting'; publish(); }, resume() { if (status === 'waiting') { status = 'running'; publish(); } },
     finish(next, detail = '') {
-      if (next === 'completed' && (active || ![...tasks.values()].every(passed) || terminal.has(status) && status !== 'completed')) next = 'failed';
+      if (next === 'completed' && status !== 'completed' && !api.prepareCompletion({ consumeCorrection: false }).ready) next = 'failed';
       status = next; summary = detail || summary; controller.abort(); signal?.removeEventListener('abort', abort); publish();
     },
   };

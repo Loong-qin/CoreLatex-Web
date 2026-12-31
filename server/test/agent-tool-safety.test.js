@@ -162,8 +162,13 @@ async function summaryServer(handler, operation) {
 const messages=Array.from({length:12},(_,i)=>({id:i+1,role:i%2?'assistant':'user',content:String(i)+'x'.repeat(10000)}));
 function compactArgs(baseUrl,signal) {
   const calls=[];
-  return { calls, args:{db:{prepare:()=>({run:(...a)=>calls.push(a)})},chat:{id:1,summary:'prior',summary_msg_id:0},messages,
-    modelConfig:{provider:'openai',model:'gpt-mock',apiKey:'test',baseUrl,contextLength:1024},maxTokens:128,signal} };
+  const args = { chat: { id: 1, summary: 'prior', summary_msg_id: 0 }, messages,
+    modelConfig: { provider: 'openai', model: 'gpt-mock', apiKey: 'test', baseUrl, contextLength: 1024 }, maxTokens: 128, signal };
+  args.db = { prepare: () => ({
+    iterate: (_chat, cutoff) => args.messages.filter(row => row.role === 'user' && row.id <= cutoff),
+    run: (...params) => { calls.push(params); return { changes: 1 }; },
+  }) };
+  return { calls, args };
 }
 
 test('summary transport failure leaves prior summary and cutoff unchanged', async () => {

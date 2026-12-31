@@ -101,9 +101,12 @@ test('private replay budgeting estimates the compacted history after a measured 
   settle(request, { input: 60000 });
   const measurement = save(tracker.getMeasurement());
   db.prepare('UPDATE chats SET summary=? WHERE id=1').run('保留用户约束的摘要');
-  const replayTokens = estimateReplayContextTokens({ chat: db.prepare('SELECT * FROM chats').get(),
-    messages: [{ role: 'user', content: '继续' }], estimateFixedTokens: () => assert.fail('Use saved coordinator overhead') });
+  const args = { chat: db.prepare('SELECT * FROM chats').get(), messages: [{ role: 'user', content: '继续' }] };
+  const replayTokens = estimateReplayContextTokens(args);
   assert.ok(replayTokens > 0 && replayTokens < measurement.usedTokens / 10);
+  const storedFixed = JSON.parse(args.chat.context_usage).fixedTokens;
+  assert.equal(estimateReplayContextTokens({ ...args, estimateFixedTokens: () => storedFixed + 1234 }),
+    replayTokens + 1234, 'updated project rules and tools override measured overhead');
   assert.deepEqual(read(), measurement);
 });
 

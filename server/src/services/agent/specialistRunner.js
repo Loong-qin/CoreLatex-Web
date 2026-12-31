@@ -41,6 +41,7 @@ export function createSpecialistRunner({
   projectMemoryPrompt,
   getProjectMemoryPrompt = null,
   stylePrompt = '',
+  getGuidance = () => ({ stylePrompt, chineseSupport: !!settings.chinese_support }),
   currentFile,
   manuscriptReference,
   redactor,
@@ -201,6 +202,8 @@ export function createSpecialistRunner({
         });
       },
       executeTask: async (task, execution) => {
+        const steering = ctx.steeringSignal;
+        const taskSignal = steering ? AbortSignal.any([execution.signal, steering].filter(Boolean)) : execution.signal;
         const editorBatch = task.role === 'editor' ? state.activeEditorBatch : null;
         const scenario = state.validationGraph?.scenario;
         const requireCompile = task.role === 'verifier' && (
@@ -216,19 +219,24 @@ export function createSpecialistRunner({
           let outcome;
           try {
             const workerModelConfig = resolveSubagentModelConfig(settings, modelConfig);
+            const guidance = getGuidance();
             outcome = await runSpecialistAgent({
               task: instance,
               ...execution,
+              signal: taskSignal,
               ctx,
               modelConfig: workerModelConfig,
               userRequest: state.collaborationUserRequest,
-              stylePrompt,
-              systemContext: JSON.stringify({ project: project.name, currentFile, chineseSupport: !!settings.chinese_support }),
+              stylePrompt: guidance.stylePrompt,
+              skills: guidance.skills,
+              systemContext: JSON.stringify({ project: project.name, currentFile, chineseSupport: guidance.chineseSupport,
+                ...(state.questionAnswers?.length ? { questionAnswers: state.questionAnswers } : {}) }),
               requestRuntime,
               contextPacket: buildContextPacket({
                 task: instance,
                 userRequest: state.collaborationUserRequest,
                 messages: compressed.messages,
+                userHistory: compressed.userHistory,
                 historySummary: compressed.historySummary || '',
                 projectMemory: typeof getProjectMemoryPrompt === 'function' ? getProjectMemoryPrompt() : projectMemoryPrompt,
                 goalVersion: state.goalVersion,
@@ -237,7 +245,7 @@ export function createSpecialistRunner({
                 getHash: (file) => projectEvidenceHash(ctx, file),
                 evidence: [...(ctx.readEvidence?.values() || [])].map((item) => createEvidenceRecord({ ...item, snapshotId: String(execution.revision) })),
                 toolTrace: state.allToolCalls,
-                preferences: { chineseSupport: !!settings.chinese_support, confirmBeforeApply, allowWebAccess: agentConfig.allowWebAccess !== false },
+                preferences: { chineseSupport: guidance.chineseSupport, confirmBeforeApply, allowWebAccess: agentConfig.allowWebAccess !== false },
                 project: { name: project.name, currentFile, ...(manuscriptReference ? { manuscriptReference } : {}) },
               }),
               ...(editorBatch ? { editorSession: editorBatch.session, editorTaskId: task.editorTaskId } : {}),
@@ -250,7 +258,10 @@ export function createSpecialistRunner({
           } catch (error) {
             outcome = { report: { summary: visibleModelError(error, redactor.keys), verdict: 'blocked', findings: [] }, toolCount: 0, usage: {} };
           }
-          if (editorBatch) {
+          if (steering?.aborted) {
+            outcome = { ...outcome, proposedChanges: [], resourceFailure: undefined,
+              report: { verdict: 'blocked', findings: [], summary: '用户已更新要求，原分工已停止。' } };
+          } else if (editorBatch) {
             try {
               outcome = persistEditorRecoveryDraft(editorBatch, task, outcome, meta);
             } catch (error) {
@@ -263,7 +274,7 @@ export function createSpecialistRunner({
           }
           if (state.specialistEventsOpen) {
             const finishedAt = Date.now();
-            const status = execution.signal?.aborted ? 'cancelled' : outcome.report?.verdict === 'blocked' ? 'failed' : 'completed';
+            const status = taskSignal?.aborted ? 'cancelled' : outcome.report?.verdict === 'blocked' ? 'failed' : 'completed';
             const entry = {
               type: 'agent_report',
               ...meta,
@@ -314,6 +325,8 @@ export function createSpecialistRunner({
   if (collaboration && orchestrationPolicy.parallelEdits) {
     ctx.runParallelEdits = async ({ tasks }, toolSignal) => {
       toolSignal?.throwIfAborted();
+      const steering = ctx.steeringSignal;
+      if (steering?.aborted) return { error: '用户已更新要求，并行编辑未执行' };
       if (!ensureWriteAccess()) return { error: '项目编辑权限已失效，并行编辑未执行' };
       if (state.activeEditorBatch) return { error: '上一批并行编辑尚未结束' };
       if (!Array.isArray(tasks) || tasks.length < 2 || tasks.length > 4) {
@@ -341,6 +354,7 @@ export function createSpecialistRunner({
       });
       try {
         const execution = await collaboration.executeEditors({ tasks: session.tasks });
+        if (steering?.aborted) return reject('用户已更新要求，未合并旧任务的并行编辑');
         if (toolSignal?.aborted || execution.cancelled) {
           await Promise.allSettled([...state.activeSpecialists]);
           return reject('并行编辑已停止，未合并到主草稿');

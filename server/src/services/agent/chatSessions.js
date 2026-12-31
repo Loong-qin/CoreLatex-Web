@@ -2,6 +2,9 @@ import { HttpError } from '../../util.js';
 import { toPiModel } from './context.js';
 import { modelForRunSummary, modelReasoningOptions } from './reasoning.js';
 import { createRetryingStream } from './requestRetry.js';
+import { extractTextContent, stripContextWrappers } from './chatRunHistory.js';
+
+export { stripContextWrappers };
 
 export const MAX_CHAT_TITLE_LENGTH = 80;
 export const MAX_AUTO_TITLE_LENGTH = 28;
@@ -35,17 +38,6 @@ export function sanitizeAutoChatTitle(value) {
     clean = clean.slice(0, MAX_AUTO_TITLE_LENGTH).trim();
   }
   return clean;
-}
-
-export function stripContextWrappers(text) {
-  return String(text ?? '')
-    .replace(/\[用户上传了\s*\d+\s*个附件\][\s\S]*$/m, '')
-    .replace(/\[用户选中的内容[\s\S]*?\[选中内容结束\]/g, '')
-    .replace(/\[当前编辑文件[^\]]*\]/g, '')
-    .replace(/当时的批注与讨论（节选）[\s\S]*$/m, '')
-    .replace(/^>\s*📎[^\n]*$/gm, '')
-    .replace(/^>\s*/gm, '')
-    .trim();
 }
 
 function fileBasename(filePath) {
@@ -222,13 +214,7 @@ export async function generateSmartChatTitle({
   const excerptLines = [];
   let budget = 2200;
   for (const m of messages.slice(0, 6)) {
-    const text = stripContextWrappers(
-      typeof m.content === 'string'
-        ? m.content
-        : Array.isArray(m.content)
-          ? m.content.filter((p) => p?.type === 'text').map((p) => p.text).join('\n')
-          : ''
-    );
+    const text = stripContextWrappers(extractTextContent(m.content));
     if (!text) continue;
     const roleLabel = m.role === 'assistant' ? '助手' : '用户';
     const piece = `${roleLabel}：${text.slice(0, m.role === 'assistant' ? 500 : 700)}`;

@@ -183,15 +183,18 @@ export function openAgentDraft(ctx) {
           files.some(previous => JSON.stringify(previous) === JSON.stringify(file))).map(file => file.path) : [];
         validateFiles(next, unchanged);
         if (nextJson === JSON.stringify(files)) return;
+        // Save the effective review requirement with the bytes. A later default
+        // cannot release an earlier checkpoint or an edit to a resumed draft.
+        const requiresConfirmation = Number(resumed || !!row?.requires_confirmation || ctx.agentConfig?.confirmBeforeApply === true);
         if (!row) {
-          const result = db.prepare('INSERT INTO agent_drafts(project_id,chat_id,user_id,version,files_json) VALUES(?,?,?,1,?)')
-            .run(project.id, chatId, user.id, nextJson);
+          const result = db.prepare('INSERT INTO agent_drafts(project_id,chat_id,user_id,version,files_json,requires_confirmation) VALUES(?,?,?,1,?,?)')
+            .run(project.id, chatId, user.id, nextJson, requiresConfirmation);
           savedRow = db.prepare('SELECT * FROM agent_drafts WHERE id=?').get(Number(result.lastInsertRowid));
         } else {
-          const updated = db.prepare("UPDATE agent_drafts SET files_json=?,version=version+1,updated_at=datetime('now') WHERE id=? AND version=? AND state='active'")
-            .run(nextJson, row.id, row.version);
+          const updated = db.prepare("UPDATE agent_drafts SET files_json=?,requires_confirmation=?,version=version+1,updated_at=datetime('now') WHERE id=? AND version=? AND state='active'")
+            .run(nextJson, requiresConfirmation, row.id, row.version);
           if (updated.changes !== 1) throw conflict('草稿版本已变化');
-          savedRow = { ...row, files_json: nextJson, version: row.version + 1 };
+          savedRow = { ...row, files_json: nextJson, requires_confirmation: requiresConfirmation, version: row.version + 1 };
         }
       })();
       row = savedRow;
@@ -232,12 +235,11 @@ export function openAgentDraft(ctx) {
 }
 
 /**
- * 服务启动恢复：把因进程中断/异常退出而滞留的未发布活跃草稿直接转为待审提案（applied=0），
- * 确保用户在重启后立即可在「合并更改」中审阅并决定应用或放弃；冲突/失效草稿原样保留不强行覆盖。
+ * 服务启动时发布中断的检查点。仅首次发布且保存时和恢复时均允许自动应用的草稿可进入行内审阅。
  */
 export function publishInterruptedDrafts(db) {
   const rows = db.prepare(`
-    SELECT d.id, d.project_id, d.chat_id, d.user_id
+    SELECT d.id, d.project_id, d.chat_id, d.user_id, d.changeset_id, d.requires_confirmation
     FROM agent_drafts d
     WHERE d.state = 'active'
       AND d.version > d.published_version
@@ -267,7 +269,9 @@ export function publishInterruptedDrafts(db) {
         const result = draft.preserveCheckpoint();
         if (result?.changed) {
           publishedCount++;
-          // 默认自动应用模式下（confirmBeforeApply !== true），恢复后的无冲突修改直接进入行内逐条审核
+          // Older versions did not record the mode, but a linked pending
+          // proposal already required review before this interrupted revision.
+          if (row.changeset_id != null || row.requires_confirmation) continue;
           try {
             const settings = db.prepare('SELECT agent_config FROM settings WHERE user_id = ?').get(user.id);
             const agentConfig = settings?.agent_config ? JSON.parse(settings.agent_config) : {};

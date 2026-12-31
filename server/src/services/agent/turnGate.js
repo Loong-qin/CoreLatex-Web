@@ -13,6 +13,7 @@ import { toolDigest, safeToolInput } from './toolDigest.js';
 import { buildToolDisplay, safeToolDebug } from './toolDisplay.js';
 import { freshnessNote, visibleModelError } from './runState.js';
 import { takeoverMessage } from './specialistRunner.js';
+import { canAnswerWith } from './readOnlyTools.js';
 
 export const COMPILATION_TOOLS = new Set(['compile_and_preview']);
 export { EDIT_TOOLS, COLLABORATION_WRITE_TOOLS };
@@ -172,12 +173,22 @@ export function createTurnHandlers({
   const workflow = orchestrator.workflow;
   const executionGraph = orchestrator.execution;
   const stage = orchestrator.stage;
+  // The SDK executes all calls in a single response before polling for
+  // steering. A question can also change the goal halfway through a batch.
+  let responseGoal = state.goalVersion;
+  // Read evidence remains valid until the file changes. Only reads for the
+  // current goal should widen an automatically assigned investigation.
+  const goalReads = new Set();
+  const currentReads = () => [...goalReads].filter(file => ctx.reads.has(file));
+  const superseded = () => responseGoal !== state.goalVersion || ctx?.steeringSignal?.aborted;
+  const staleCall = { block: true, reason: '用户已更新任务要求，本次操作未执行。请先阅读最新输入，按新要求重新判断。' };
 
   function isLocalReplacement(toolCall, args, response) {
     if (!orchestrationPolicy.selectiveAnalysis || toolCall.name !== 'edit_file' || typeof args?.path !== 'string') return false;
     const file = path.posix.normalize(args.path.replace(/\\/g, '/'));
     const read = ctx.fileReads.get(`effective:${file}`);
-    if (!read || ctx.reads.size !== 1 || state.changedPaths.some((changed) => changed !== file)) return false;
+    if (!read || !ctx.reads.has(file) || currentReads().some(path => path !== file) ||
+        state.changedPaths.some((changed) => changed !== file)) return false;
     let { characters, lines } = state.editSpans.get(file) || { characters: 0, lines: 0 };
     for (const part of response.content) {
       if (part.type !== 'toolCall' || state.editsCompletedInResponse.has(part.id)) continue;
@@ -197,15 +208,11 @@ export function createTurnHandlers({
   }
 
   async function beforeToolCall({ assistantMessage, toolCall, args }) {
+    if (superseded()) return staleCall;
     if (state.handoff) return { block: true, reason: '本轮已进入受阻说明阶段，不再执行工具：' + state.handoff.reason };
     if (assistantMessage.stopReason === 'length') return { block: true, reason: '模型输出达到上限，已阻止执行本次截断响应中的工具调用' };
     if (!ensureWriteAccess()) return { block: true, reason: '项目编辑权限已失效，本次工具调用未执行' };
-    if (state.reviewStatusOnly && (
-      EDIT_TOOLS.has(toolCall.name) ||
-      REVIEW_STATUS_SIDE_EFFECTS.has(toolCall.name) ||
-      toolCall.name.startsWith('mcp__') ||
-      (toolCall.name === 'plan_task_graph' && ['edit', 'compile', 'diagnose'].includes(args?.scenario))
-    )) {
+    if (state.reviewStatusOnly && !canAnswerWith(toolCall.name)) {
       return { block: true, reason: '用户只询问审稿意见的落实状态。请核对相关当前正文，并按原意见的实质要求直接回答。' };
     }
     const sourceTask = WEB_SOURCE_TOOLS.has(toolCall.name) || (toolCall.name === 'read_file' && args?.purpose === 'source');
@@ -242,7 +249,7 @@ export function createTurnHandlers({
           ? [args.targetPath]
           : args?.tasks?.flatMap((task) => task.scope.map((scope) => scope.path)) || [currentFile].filter(Boolean);
       const readScope = !sourceTask && args?.path
-        ? [...new Set([...targetScope, ...ctx.reads.keys()])].slice(0, 40)
+        ? [...new Set([...targetScope, ...currentReads()])].slice(0, 40)
         : targetScope;
       const result = await collaboration.autoExecute({
         phase: 'analysis',
@@ -253,6 +260,7 @@ export function createTurnHandlers({
         needsSources: sourceTask,
         sourcePaths: toolCall.name === 'read_file' && sourceTask ? [args.path] : [],
       });
+      if (superseded()) return staleCall;
       if (state.handoff) return { block: true, reason: state.handoff.reason };
       if (result.error) return { block: true, reason: result.error };
       if (result.executed) {
@@ -309,14 +317,14 @@ export function createTurnHandlers({
         requireCompile,
         compileSucceeded: beforeReview.compileSucceeded,
       });
+      const steering = await takeInputs();
+      if (steering.length) return steering;
       if (signal?.aborted || state.handoff) return [];
       if (result.error) {
         state.requestHandoff({ code: 'TASK_PLAN_BLOCKED', reason: result.error });
         return [];
       }
       if (result.executed) {
-        const steering = await takeInputs();
-        if (steering.length || signal?.aborted || state.handoff) return steering;
         if (result.ready) requestRuntime.clearIssues();
         else {
           requestRuntime.requireRepair(
@@ -448,6 +456,8 @@ export function createTurnHandlers({
 
   function handleLoopEvent(event) {
     if (event.type === 'message_start' && event.message?.role === 'assistant') {
+      if (responseGoal !== state.goalVersion) goalReads.clear();
+      responseGoal = state.goalVersion;
       state.startResponse();
       executionGraph.responseStart();
       emit({ type: 'response_start' });
@@ -564,6 +574,7 @@ export function createTurnHandlers({
         const rel = path.posix.normalize(String(start.input.path || '').replace(/\\/g, '/'));
         if (ctx.reads.has(rel) || ctx.fileObservations?.has(rel) || ctx.fileReads?.has(`project:${rel}`) || outcome?.contentHash) {
           state.readPaths.add(rel);
+          goalReads.add(rel);
         }
       }
       if (succeeded && event.toolName === 'view_image' && start.input?.path) {

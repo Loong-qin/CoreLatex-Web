@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import { getArtifactForUser } from '../services/agent/artifacts.js';
-import { readChatRunHistory, messageRunMetadata } from '../services/agent/chatRunHistory.js';
+import { readChatRunHistory, messageRunMetadata, buildHistory, historyPrefixLength } from '../services/agent/chatRunHistory.js';
 import { localizeMemoryDisplay } from '../services/agent/toolDisplay.js';
-import { createHash, randomUUID } from 'node:crypto';
-import { normalizeFocus, selectionFocus } from '../services/agent/manuscriptContext.js';
-import { flushProjectRooms } from '../collab.js';
+import { randomUUID } from 'node:crypto';
+import { normalizeFocus } from '../services/agent/manuscriptContext.js';
+import { recoverTask, selectionTask } from '../services/agent/taskContext.js';
 import { createRun, startRun, assertChatIdle, activeRunForChat, getRun, runSnapshot, observeRun, cancelRun, queueRunInput, answerRunQuestion, acceptedRunAnswer, lastQueuedRunInput, clearChatAfterCancellation, deleteChatAfterCancellation } from '../services/agent/runs.js';
 import { Router } from 'express';
 import multer from 'multer';
@@ -19,8 +19,7 @@ import { getChangeset, getFileDiff, getFilePreview, applyChangeset, acceptChange
 import { listSkills, importSkillZip, importSkillFiles, deleteSkill, createSkill, batchSkills, readSkillContent, writeSkillContent } from '../services/agent/skills.js';
 import { getMcpTools } from '../services/agent/mcp.js';
 import { compressHistoryIfNeeded, contextModelKey } from '../services/agent/context.js';
-import { readContextUsage } from '../services/agent/contextUsage.js';
-import { estimateRequestContext } from '../services/agent/tokenEstimation.js';
+import { readContextUsage, estimateReplayContextTokens } from '../services/agent/contextUsage.js';
 import { findChat, ensureChat, createChat, updateChatMeta, listChats, getChatSummary, touchChat, applyAutoChatTitle, chatNeedsAutoTitle, generateSmartChatTitle, deriveChatTitleFromMessage } from '../services/agent/chatSessions.js';
 import { MEMORY_CATEGORIES, listProjectMemories, countProjectMemories, createProjectMemory, updateProjectMemory, deleteProjectMemory } from '../services/agent/projectMemory.js';
 import { createOrchestrationRuntime } from '../services/agent/orchestrationRuntime.js';
@@ -323,14 +322,12 @@ router.post('/:id/agent/context/compact', asyncHandler(async (req, res) => {
     const modelConfig = resolveModelConfig(settings, req.body?.modelId, req.body?.reasoningEffort);
     const messages = buildHistory(db, chat);
     // Repeated clicks must not buy a new summary when no history can be cut.
-    const hasPrefix = messages.findLastIndex(message => message.role === 'user') > 0;
-    const needsHandoff = !!chat.summary && chat.context_model_key !== contextModelKey(modelConfig);
-    if (!hasPrefix && !needsHandoff) return { chat, modelConfig };
+    if (!historyPrefixLength(messages)) return { chat, modelConfig };
     const run = createRun({ projectId: project.id, chatId: chat.id, userId: req.user.id });
     run.control.sealInputs();
-    return { chat, modelConfig, messages, run, needsHandoff };
+    return { chat, modelConfig, messages, run };
   });
-  const { chat, modelConfig, messages, run, needsHandoff } = prepared;
+  const { chat, modelConfig, messages, run } = prepared;
   const previousUsage = readContextUsage(chat, modelConfig, db);
   if (!run) return res.json({ compressed: false, hasSummary: Boolean(chat.summary), contextUsage: previousUsage });
   let outcome, failure;
@@ -346,19 +343,19 @@ router.post('/:id/agent/context/compact', asyncHandler(async (req, res) => {
       });
       const compressed = await compressHistoryIfNeeded({ db, chat, messages, modelConfig,
         maxTokens: modelConfig.maxTokens, signal: run.controller.signal, force: true, requestRuntime,
-        resummarizeExistingSummary: needsHandoff, beforeRequest: checkAccess, beforePersist: checkAccess });
+        resummarizeExistingSummary: false, beforeRequest: checkAccess, beforePersist: checkAccess });
       run.controller.signal.throwIfAborted();
       const modelKey = contextModelKey(modelConfig);
       let nextUsage = previousUsage;
       if (compressed.compressed && previousUsage) {
-        const remainingEstimate = estimateRequestContext({
-          systemPrompt: compressed.historySummary || '',
-          messages: compressed.messages.map((m) => ({ role: m.role, content: String(m.content || '') })),
-        }).usedTokens;
-        const maxTokens = modelConfig.contextLength || previousUsage.maxTokens || 128000;
         const storedPrev = (() => { try { return JSON.parse(chat.context_usage || 'null'); } catch { return null; } })();
         const fixedTokens = Number.isFinite(storedPrev?.fixedTokens) ? storedPrev.fixedTokens : 0;
-        const usedTokens = Math.max(1, Math.min(maxTokens, Math.round(fixedTokens + remainingEstimate)));
+        const remainingEstimate = estimateReplayContextTokens({
+          chat: { ...chat, summary: compressed.historySummary },
+          messages: compressed.messages, userHistory: compressed.userHistory, estimateFixedTokens: () => fixedTokens,
+        });
+        const maxTokens = modelConfig.contextLength || previousUsage.maxTokens || 128000;
+        const usedTokens = Math.max(1, Math.min(maxTokens, Math.round(remainingEstimate)));
         const publicUsage = {
           runId: run.id,
           usedTokens,
@@ -400,45 +397,6 @@ function startSSE(res) {
   return (ev) => {
     try { res.write(`${ev.seq ? `id: ${ev.seq}\n` : ''}data: ${JSON.stringify(ev)}\n\n`); } catch { /* 客户端已断开 */ }
   };
-}
-
-function buildHistory(db, chat) {
-  // 只回放 user/assistant 文本（tool_calls 列仅供 UI 展示，不回放给模型，
-  // 避免缺 tool 结果消息导致 OpenAI/Anthropic 报格式错误）。
-  // assistant 行附带两个派生量（agentLoop 回放时使用）：
-  //   toolCount（真实工具调用数）：追加系统标注，告知模型「历史里的工作报告背后
-  //     有真实工具调用」——弱工具调用模型看到纯文本报告会模仿「写报告」而不发
-  //     工具调用（多轮幻觉循环的诱因）；
-  //   skillsLoaded（该轮 read_skill 加载过本体的技能名，不含 file= 片段读取）：
-  //     技能路由提示据此区分「首次命中→先加载」与「近期已加载→沿用即可」，
-  //     防止跟进型小改写每轮重复加载路由技能与级联片段（上下文膨胀实录）。
-  // 已被压缩的旧消息（id ≤ summary_msg_id）不回放，以摘要形式注入系统提示词。
-  const since = chat?.summary_msg_id || 0;
-  const history = readChatRunHistory(db, chat.id, { since })
-    .map((r) => {
-      let toolCount = 0;
-      const skillsLoaded = [];
-      try {
-        const tc = JSON.parse(r.tool_calls || '[]');
-        if (Array.isArray(tc)) {
-          toolCount = tc.length;
-          for (const t of tc) {
-            if (t && t.name === 'read_skill' && t.input?.name && !t.input.file) {
-              skillsLoaded.push(String(t.input.name));
-            }
-          }
-        }
-      } catch { /* 解析失败按无工具处理，不影响回放 */ }
-      // Only replay mid-run compaction checkpoints when the previous turn was
-      // interrupted/incomplete or produced no final answer — completed answers
-      // already carry the settled conclusion without bloating future turns.
-      const incompleteTurn = Boolean(r.runState && r.runState !== 'completed') || !String(r.content || '').trim();
-      const content = r.role === 'assistant' && r.run_context_summary && incompleteTurn
-        ? `【此前未完成轮次的执行步骤摘要，仅供接续，文件状态须重新核对】\n${r.run_context_summary}\n\n${r.content || ''}`.trim()
-        : r.content;
-      return { id: r.id, role: r.role, content, toolCount, skillsLoaded };
-    });
-  return history;
 }
 
 function streamRun(req, res, runId, after = 0) {
@@ -485,13 +443,13 @@ function replayRequestedRun(req, res, project, chat) {
   return true;
 }
 
-async function runAgentSSE(req, res, { project, chat, messages, modelConfig, currentFile, currentContent, manuscriptFocus, reviewThread, precreatedRun }) {
+async function runAgentSSE(req, res, { project, chat, messages, modelConfig, currentFile, currentContent, manuscriptFocus, reviewThread, replyOnly, reviewStatusOnly, precreatedRun }) {
   const run = precreatedRun || createRun({ projectId: project.id, chatId: chat.id, userId: req.user.id, runId: req.agentRequestId });
   streamRun(req, res, run.id);
   await startRun(run, async () => {
     try {
       return await runAgent({
-        user: req.user, project, chat, messages, modelConfig, currentFile, currentContent, manuscriptFocus, reviewThread,
+        user: req.user, project, chat, messages, modelConfig, currentFile, currentContent, manuscriptFocus, reviewThread, replyOnly, reviewStatusOnly,
         emit: run.emit, signal: run.controller.signal, runControl: run.control,
       });
     } catch (err) {
@@ -648,9 +606,15 @@ router.post('/:id/agent/chat', asyncHandler(async (req, res) => {
       }
       const fullMessage = message || (attachments.note ? '请查看我刚上传的附件。' : '');
       const userText = fullMessage + (attachments.note ? `\n\n${attachments.note}` : '');
-      const userEntry = db.prepare("INSERT INTO chat_messages (chat_id, role, content) VALUES (?, 'user', ?)").run(chat.id, userText);
+      const recovery = req.body?.recoverFrom == null ? null : recoverTask(db, project.id, chat.id, req.body.recoverFrom);
+      if (recovery && (hasAttachments || req.body?.selection || req.body?.reviewId != null)) {
+        throw new HttpError(400, '接续原任务时不能更换附件、选区或批注');
+      }
+      const taskContext = recovery ? { originalId: recovery.originalId } : { file: req.body?.currentFile, reviewId: req.body?.reviewId };
+      const userEntry = db.prepare("INSERT INTO chat_messages (chat_id, role, content, task_context) VALUES (?, 'user', ?, ?)").run(chat.id, userText, JSON.stringify(taskContext));
       touchChat(db, chat.id, { autoTitleFrom: fullMessage });
       const messages = buildHistory(db, chat);
+      if (recovery) messages.at(-1).content = recovery.instruction;
       // Keep the full selection and multimodal content in this run's context,
       // while persisted history contains only the original user message.
       const sel = req.body?.selection;
@@ -667,13 +631,15 @@ router.post('/:id/agent/chat', asyncHandler(async (req, res) => {
         if (lastUser) lastUser.content = [{ type: 'text', text: String(lastUser.content ?? '') }, ...attachments.imageParts];
       }
       if (req.body?.currentFile != null && typeof req.body.currentFile !== 'string') throw new HttpError(400, 'currentFile 必须是文本路径');
-      let currentFile = req.body?.currentFile || undefined;
-      let currentContent = typeof req.body?.currentContent === 'string' ? req.body.currentContent : undefined;
-      let manuscriptFocus = normalizeFocus(req.body?.manuscriptFocus);
+      let currentFile = recovery ? recovery.currentFile : req.body?.currentFile || undefined;
+      const sameFile = currentFile === req.body?.currentFile;
+      let currentContent = recovery?.currentContent ?? (sameFile && typeof req.body?.currentContent === 'string' ? req.body.currentContent : undefined);
+      let manuscriptFocus = recovery?.manuscriptFocus ?? (sameFile ? normalizeFocus(req.body?.manuscriptFocus) : null);
       let reviewThread;
-      if (req.body?.reviewId != null) {
-        if (!Number.isSafeInteger(req.body.reviewId) || req.body.reviewId < 1) throw new HttpError(400, '批注编号无效');
-        const review = db.prepare('SELECT r.*, COALESCE(NULLIF(u.display_name, \'\'), u.username) AS author FROM reviews r LEFT JOIN users u ON u.id=r.author_id WHERE r.id=? AND r.project_id=?').get(req.body.reviewId, project.id);
+      const reviewId = recovery?.reviewId ?? req.body?.reviewId;
+      if (reviewId != null) {
+        if (!Number.isSafeInteger(reviewId) || reviewId < 1) throw new HttpError(400, '批注编号无效');
+        const review = db.prepare('SELECT r.*, COALESCE(NULLIF(u.display_name, \'\'), u.username) AS author FROM reviews r LEFT JOIN users u ON u.id=r.author_id WHERE r.id=? AND r.project_id=?').get(reviewId, project.id);
         if (!review) throw new HttpError(404, '批注不存在');
         if (review.status !== 'open') throw new HttpError(409, '批注已完成，请刷新审阅面板');
         if (currentFile !== review.file_path) manuscriptFocus = null;
@@ -693,7 +659,8 @@ router.post('/:id/agent/chat', asyncHandler(async (req, res) => {
       // Keep creation last: a rejected gate or failed preparation cannot leave
       // a message or a half-created run behind.
       const precreatedRun = createRun({ projectId: project.id, chatId: chat.id, userId: req.user.id, runId: req.agentRequestId });
-      return { project, chat, messages, modelConfig, currentFile, currentContent, manuscriptFocus, reviewThread, precreatedRun };
+      return { project, chat, messages, modelConfig, currentFile, currentContent, manuscriptFocus, reviewThread, precreatedRun,
+        replyOnly: recovery?.replyOnly, reviewStatusOnly: recovery?.reviewStatusOnly };
     });
   } catch (err) {
     attachments?.rollback?.();
@@ -703,85 +670,22 @@ router.post('/:id/agent/chat', asyncHandler(async (req, res) => {
   await runAgentSSE(req, res, prepared);
 }));
 
-const SELECTION_ACTIONS = {
-  translate: {
-    label: '翻译',
-    instruction: (file, sel) =>
-      `请把以下选区内容逐句精确翻译成中文（用于学术精读，不是大意转述），直接在回复中给出完整译文。质量红线：\n` +
-      `1. 完整：原文每一句都必须译出，不得跳句、并句、删减或概括；选区再长也不得压缩篇幅；\n` +
-      `2. 精确：忠实原文语义与逻辑关系（因果、转折、条件、让步、限定），数字、单位、专有名词不得改动或自行推断；原句表达模糊时按最贴近原意的直译处理，不做发挥；\n` +
-      `3. 句对齐：按原文顺序逐句对应翻译，句序不调换、段落结构保持一致，便于中英对照阅读；\n` +
-      `4. 术语：专业术语采用学界通行译名，首次出现写作「中文译名（英文原词）」，全文同一术语译法保持一致；\n` +
-      `5. LaTeX：\\cite、\\ref、\\eqref 等引用命令与数学公式、环境命令原样保留在译文中的对应位置，公式不翻译、不解释。\n` +
-      `只输出译文本身——不要复述原文，不要加逐句编号、对照表或翻译说明。\n` +
-      `不要修改任何文件、不要调用编辑工具——译文只输出在回复里，由用户自行决定是否采用。\n原选区文本（来自文件 ${file}）：\n${sel}`,
-  },
-  explain: {
-    label: '解释',
-    instruction: (file, sel) =>
-      `请解释以下 LaTeX 片段的含义与作用，直接在回复中说明即可，不要修改任何文件。\n片段（来自文件 ${file}）：\n${sel}`,
-  },
-  'add-comment': {
-    label: '添加中文注释',
-    instruction: (file, sel) =>
-      `请为文件 ${file} 中以下选区的英文自然语言逐段添加完整中文对照译注，使用 edit_file 工具实际修改。` +
-      `先读取选区附近内容，识别段落及已有对应译注；每个英文段落后紧跟以 % 中文： 开头的译文，可分多行，每行均以 % 开头。` +
-      `必须逐句忠实翻译全部信息，不能只写摘要或大意，不设字数上限；完整保留事实、条件、例外、否定、比较关系及不确定性，` +
-      `数字、符号、百分比、单位、模型和数据集名称一一对应，引用命令及 key、公式与变量原样保留在对应位置。` +
-      `保持英文原文不变；若已有中文对照，应补全或替换同一条译注，不重复堆叠。search 使用从文件读取的精确原文，范围只覆盖选区及其对应译注，不改无关内容。` +
-      `交付前逐句核对中英文是否完整对应。若选区仅含工程注释、宏定义、公式或表格数据，请说明不适用，不机械添加翻译。\n原选区文本：\n${sel}`,
-  },
-  simplify: {
-    label: '精简',
-    instruction: (file, sel) =>
-      `请精简以下内容，删去赘述并保留限定条件、数值和引文。沿用相邻正文的术语与语气。使用 edit_file 工具将文件 ${file} 中的原选区文本替换为精简后的版本` +
-      `（search 参数必须与原选区文本完全一致）。\n原选区文本：\n${sel}`,
-  },
-  expand: {
-    label: '扩写',
-    instruction: (file, sel) =>
-      `请扩写以下内容，沿用本节的论证顺序，补足原文可支持的推理或过渡。新实验、数值和文献需要可核查的依据。使用 edit_file 工具将文件 ${file} 中的原选区文本替换为扩写后的版本` +
-      `（search 参数必须与原选区文本完全一致）。\n原选区文本：\n${sel}`,
-  },
-  optimize: {
-    label: '优化',
-    instruction: (file, sel) =>
-      `请优化改写以下 LaTeX 内容。先以邻段为样例对齐术语、人称、句式和论断力度；保留原意、数字、公式和交叉引用，只处理影响表达的地方。使用 edit_file 工具将文件 ${file} ` +
-      `中的原选区文本替换为改写结果（search 参数必须与原选区文本完全一致）。\n原选区文本：\n${sel}`,
-  },
-};
-
 router.post('/:id/agent/selection-action', asyncHandler(async (req, res) => {
   const { project } = requireProjectAccess(req.user, req.params.id, { write: true });
   const db = getDb();
   if (replayRequestedRun(req, res, project, findChat(db, project.id, req.user.id, req.body?.chatId))) return;
   const prepared = withWorkAdmission(db, () => {
     const chat = ensureChat(db, project.id, req.user.id, req.body?.chatId);
-    const action = String(req.body?.action || '');
-    const spec = SELECTION_ACTIONS[action];
-    if (!spec) throw new HttpError(400, '不支持的操作（translate/add-comment/explain/simplify/expand/optimize）');
-    const file = String(req.body?.file || '');
-    const abs = safeJoin(projectDir(project.id), file);
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw new HttpError(404, '文件不存在');
-    flushProjectRooms(project.id);
-    const content = fs.readFileSync(abs, 'utf8');
-    const start = Math.max(0, Number(req.body?.start) || 0);
-    const end = Math.min(content.length, Number(req.body?.end) || 0);
-    if (end <= start) throw new HttpError(400, '选区为空');
-    const selected = content.slice(start, end);
-    if (typeof req.body?.selectionText === 'string' && req.body.selectionText !== selected) throw new HttpError(409, '选区内容已变化，请重新选择后重试');
-    if (req.body?.selectionHash && String(req.body.selectionHash) !== createHash('sha256').update(selected).digest('hex')) throw new HttpError(409, '选区内容已变化，请重新选择后重试');
     assertChatIdle(chat.id);
     const settings = db.prepare('SELECT * FROM settings WHERE user_id = ?').get(req.user.id);
     const modelConfig = resolveModelConfig(settings, req.body?.modelId, req.body?.reasoningEffort);
-    const display = `[${spec.label}] ${file}：${selected.slice(0, 120)}${selected.length > 120 ? '…' : ''}`;
-    db.prepare("INSERT INTO chat_messages (chat_id, role, content) VALUES (?, 'user', ?)").run(chat.id, display);
+    const { display, context, instruction, ...task } = selectionTask(project.id, req.body || {});
+    db.prepare("INSERT INTO chat_messages (chat_id, role, content, task_context) VALUES (?, 'user', ?, ?)").run(chat.id, display, JSON.stringify(context));
     touchChat(db, chat.id, { autoTitleFrom: display });
     const messages = buildHistory(db, chat);
-    messages[messages.length - 1] = { ...messages.at(-1), content: spec.instruction(file, selected) };
+    messages.at(-1).content = instruction;
     const precreatedRun = createRun({ projectId: project.id, chatId: chat.id, userId: req.user.id, runId: req.agentRequestId });
-    return { project, chat, messages, modelConfig, currentFile: file, currentContent: content,
-      manuscriptFocus: selectionFocus(content, start, end), precreatedRun };
+    return { project, chat, messages, modelConfig, ...task, precreatedRun };
   });
   await runAgentSSE(req, res, prepared);
 }));

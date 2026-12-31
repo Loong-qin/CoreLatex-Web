@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { createRouter, createMemoryHistory } from 'vue-router';
 import AgentPanel from './AgentPanel.vue';
 import { useAgentStore } from '../../stores/agent.js';
+import { useEditorStore } from '../../stores/editor.js';
 const ui = vi.hoisted(() => ({ error: vi.fn(), toast: vi.fn(), confirm: vi.fn() }));
 vi.mock('../../stores/ui.js', () => ({ useUiStore: () => ui }));
 vi.mock('../../lib/collabClient.js', () => ({ detachProjectCollab: vi.fn(), subscribeProjectPresence: () => () => {}, detachAllCollab: vi.fn(), setPresenceListener: vi.fn() }));
@@ -27,6 +28,26 @@ function type(text) { const ta = el.querySelector('textarea'); ta.value = text; 
 beforeEach(() => vi.clearAllMocks());
 afterEach(() => { app?.unmount(); el?.remove(); vi.unstubAllGlobals(); });
 describe('agent interaction controls', () => {
+  it('resumes the original task after a reply and a correction, not the selected tab or the last input', async () => {
+    const agent = await mount(a => {
+      const editor = useEditorStore();
+      a.loadChat = vi.fn().mockResolvedValue(undefined);
+      editor.projectId = 'paper';
+      editor.activeFile = 'other.tex';
+      a.messages = [
+        { role: 'user', id: 10, content: '[解释] main.tex：节选…' },
+        { role: 'assistant', id: 11, runId: 'task', runState: 'interrupted', content: '' },
+        { role: 'user', id: 12, runId: 'task', inputKind: 'answer', parentMessageId: 11, consumed: true, content: '是' },
+        { role: 'user', id: 13, runId: 'task', inputKind: 'steering', parentMessageId: 11, consumed: true, content: '保留公式' },
+      ];
+    });
+    agent.sendMessage = vi.fn();
+    for (const label of ['继续任务', '重试上一条']) {
+      [...el.querySelectorAll('button')].find(button => button.textContent === label).click();
+      await flush();
+      expect(agent.sendMessage).toHaveBeenLastCalledWith('paper', expect.any(String), expect.objectContaining({ recoverFrom: 10 }));
+    }
+  });
   it('closes from its own header without resetting or interrupting the conversation', async () => {
     const close = vi.fn();
     const agent = await mount(undefined, { onClose: close });

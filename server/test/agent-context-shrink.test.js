@@ -70,7 +70,7 @@ test('L2 裁中段:任务锚点回拼队首、起始为 user、全部工具结�
   assert.equal(out[0].role, 'user');
   assert.notEqual(out[0].role, 'toolResult');
   assert.ok(textOf(out[0]).includes('请修复 AGE_NSGAIII.tex'), '任务锚点必须保留');
-  assert.ok(textOf(out[0]).includes('系统标注'), '锚点应带精简标注');
+  assert.equal(textOf(out[0]), textOf(src[0]), '精简标注不能改写用户原话');
   for (const m of out) {
     if (m.role === 'toolResult') assert.ok(textOf(m).includes('工具结果已缩写'), 'L2 应缩写全部工具结果');
     if (Array.isArray(m.content)) {

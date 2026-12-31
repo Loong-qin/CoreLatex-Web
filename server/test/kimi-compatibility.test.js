@@ -139,11 +139,12 @@ test('Kimi coordinator sends system and preserves exact streamed reasoning throu
 test('Kimi history compaction uses the same compatible system role and persists the returned summary', async () => {
   const f = fixture('summary');
   const insert = db.prepare('INSERT INTO chat_messages(chat_id,role,content) VALUES(?,?,?)');
-  insert.run(f.chat.id, 'assistant', 'KIMI_OLD_DECISION');
+  insert.run(f.chat.id, 'assistant', 'KIMI_OLD_DECISION '.repeat(80));
   insert.run(f.chat.id, 'user', 'KIMI_CURRENT_REQUEST');
   const messages = db.prepare('SELECT * FROM chat_messages WHERE chat_id=? ORDER BY id').all(f.chat.id);
   const result = await compressHistoryIfNeeded({ ...f, messages, force: true, maxTokens: 2048 });
-  assertWireContract(1);
+  assertWireContract(1, 'low');
+  assert.equal(f.modelConfig.reasoningEffort, 'high', 'summary effort cannot change the main task');
   assert.equal(current.requests[0].tools, undefined);
   assert.match(JSON.stringify(current.requests[0].messages), /KIMI_OLD_DECISION/);
   assert.doesNotMatch(JSON.stringify(current.requests[0].messages), /KIMI_CURRENT_REQUEST/);
